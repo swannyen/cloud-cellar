@@ -3,6 +3,7 @@
 An entry is one thing that happened to one item. It comes from the format
 parser (structured.py) or, through ai.ground_free_text, from the AI free-text fallback.
 """
+
 import logging
 import re
 from collections import Counter
@@ -22,8 +23,8 @@ import structured
 
 logger = logging.getLogger()
 
-MAX_SLUG = 40          # keeps "a:<action>:<item_id>" button data under Telegram's 64 bytes
-MAX_RAW_TEXT = 4096   # the longest a Telegram message can be: the whole message is kept
+MAX_SLUG = 40  # keeps "a:<action>:<item_id>" button data under Telegram's 64 bytes
+MAX_RAW_TEXT = 4096  # the longest a Telegram message can be: the whole message is kept
 MAX_ALIASES = 30
 MAX_ALIAS_LENGTH = 40
 MAX_BRANDS = 20
@@ -33,7 +34,7 @@ SGT = timezone(timedelta(hours=8))  # Singapore has no daylight saving
 # How an entry's item was found: "exact" or "fuzzy" by the matcher, "ai" for an
 # existing item the AI picked, "new" for an item the AI had us create.
 AI_PATHS = ("ai", "new")
-GUESSES = ("fuzzy", "ai")   # recorded straight away, then confirmed with a button
+GUESSES = ("fuzzy", "ai")  # recorded straight away, then confirmed with a button
 NO_AMOUNT = {"qty": None, "packs": None, "units_per_pack": None}
 
 
@@ -49,7 +50,9 @@ def apply_entries(entries, *, items, sender, update_id, at, brands=()) -> tuple:
     read, or for a line in the format whose expiry isn't a real date.
     """
     lines, buttons, counts = [], [], Counter()
-    rate_book = rates.RateBook(today=_sgt_day(at))   # exchange rates, looked up only if an entry needs one
+    rate_book = rates.RateBook(
+        today=_sgt_day(at)
+    )  # exchange rates, looked up only if an entry needs one
     for index, entry in enumerate(entries):
         entry = dict(entry)  # resolving may take a brand off the phrase
         free_text = entry.get("free_text", False)
@@ -58,7 +61,9 @@ def apply_entries(entries, *, items, sender, update_id, at, brands=()) -> tuple:
         if happened in (structured.BAD_DATE, structured.FUTURE_DATE):
             counts["lines_rejected"] += 1
             problem = replies.date_problem(entry["on"], happened)
-            if problem not in lines:  # free text: one date, on every entry of the message
+            if (
+                problem not in lines
+            ):  # free text: one date, on every entry of the message
                 lines.append(problem)
             continue
         expires_on = _expiry_date(entry, happened)
@@ -68,10 +73,15 @@ def apply_entries(entries, *, items, sender, update_id, at, brands=()) -> tuple:
                 if replies.EXPIRY_HINT not in lines:
                     lines.append(replies.EXPIRY_HINT)
                 continue
-            entry["missed"] = (*entry.get("missed", ()), "expiry")  # the rest of what was said still counts
+            entry["missed"] = (
+                *entry.get("missed", ()),
+                "expiry",
+            )  # the rest of what was said still counts
             expires_on = None
         try:
-            item, how = (_resolve_named if free_text else _resolve_item)(entry, items, brands, at)
+            item, how = (_resolve_named if free_text else _resolve_item)(
+                entry, items, brands, at
+            )
         except claude_api.ClaudeError:
             # The other lines of the message are still recorded.
             logger.exception("update %s: item match failed", update_id)
@@ -119,20 +129,33 @@ def apply_entries(entries, *, items, sender, update_id, at, brands=()) -> tuple:
         stock_before = item.get("stock_est")
         refresh_item(item)
         old_purchase = entry["action"] == "bought" and record["logged_at"]
-        lines.append(replies.event_line(
-            item, record, created=how == "new", read_from=guessed, missed=entry.get("missed", ()), verdict=verdict,
-            already_counted=bool(old_purchase) and item.get("stock_est") == stock_before,
-            in_home=in_home, untracked=entry.get("untracked_currency"),
-        ))
+        lines.append(
+            replies.event_line(
+                item,
+                record,
+                created=how == "new",
+                read_from=guessed,
+                missed=entry.get("missed", ()),
+                verdict=verdict,
+                already_counted=bool(old_purchase)
+                and item.get("stock_est") == stock_before,
+                in_home=in_home,
+                untracked=entry.get("untracked_currency"),
+            )
+        )
         if guessed:
             # A wrong guess is put right with one tap: see confirm_same and split_into_new_item.
-            store.put_pending(update_id, index, {
-                "phrase": entry["phrase"],
-                "matched_item_id": item["item_id"],
-                "event_pk": store.event_pk(item["item_id"]),
-                "event_sk": sk,
-                "base_unit": _typed_unit(entry) or item["base_unit"],
-            })
+            store.put_pending(
+                update_id,
+                index,
+                {
+                    "phrase": entry["phrase"],
+                    "matched_item_id": item["item_id"],
+                    "event_pk": store.event_pk(item["item_id"]),
+                    "event_sk": sk,
+                    "base_unit": _typed_unit(entry) or item["base_unit"],
+                },
+            )
             buttons.append(_confirm_buttons(update_id, index, entry["phrase"]))
     return lines, dict(counts), buttons
 
@@ -170,7 +193,7 @@ def learn_alias(item, phrase) -> bool:
 
 
 def confirm_same(pending):
-    """"Same item" was tapped: the guessed phrase becomes an alias. Returns the item, or None if it is gone."""
+    """ "Same item" was tapped: the guessed phrase becomes an alias. Returns the item, or None if it is gone."""
     item = store.get_item(pending["matched_item_id"])
     if item is None:
         return None
@@ -180,7 +203,7 @@ def confirm_same(pending):
 
 
 def split_into_new_item(pending):
-    """"New item" was tapped: make an item from the phrase and move the guessed event to it.
+    """ "New item" was tapped: make an item from the phrase and move the guessed event to it.
 
     Returns the new item, or None if the event has been undone in the meantime.
     """
@@ -188,13 +211,17 @@ def split_into_new_item(pending):
     if event is None:
         return None
     items = store.list_items()
-    old = next((item for item in items if item["item_id"] == pending["matched_item_id"]), None)
+    old = next(
+        (item for item in items if item["item_id"] == pending["matched_item_id"]), None
+    )
     # Someone may have made the item already, by tapping the same button under another entry.
     found = matcher.match(pending["phrase"], items)
     if found and found[1] == "exact" and found[0] != pending["matched_item_id"]:
         new = _by_id(items, found[0])
     else:
-        new = _create_item(new_item_name(pending["phrase"]), pending["base_unit"], items, event["at"])
+        new = _create_item(
+            new_item_name(pending["phrase"]), pending["base_unit"], items, event["at"]
+        )
     sk = pending["event_sk"]
     store.put_event(new["item_id"], sk, event)
     store.delete_event(pending["event_pk"], sk)
@@ -202,7 +229,10 @@ def split_into_new_item(pending):
     if old:
         refresh_item(old)
     # /undo has to find the event where it lives now.
-    if any(recent["event_sk"] == sk for recent in store.list_recent_events(event["user_id"])):
+    if any(
+        recent["event_sk"] == sk
+        for recent in store.list_recent_events(event["user_id"])
+    ):
         remember_for_undo(new, event, sk)
     return new
 
@@ -213,7 +243,9 @@ def new_item_name(phrase) -> str:
 
 
 def iso_utc(epoch_seconds) -> str:
-    return datetime.fromtimestamp(epoch_seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(epoch_seconds, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 def epoch(iso) -> float:
@@ -250,7 +282,12 @@ def _resolve_item(entry, items, brands, at):
     if known and known[1] == "exact":
         return _by_id(items, known[0]), "ai"
     # A unit typed in the message says more about the product than the model's guess.
-    return _create_item(answer.name, _typed_unit(entry) or answer.base_unit, items, at, phrase), "new"
+    return (
+        _create_item(
+            answer.name, _typed_unit(entry) or answer.base_unit, items, at, phrase
+        ),
+        "new",
+    )
 
 
 def _resolve_named(entry, items, brands, at):
@@ -262,9 +299,14 @@ def _resolve_named(entry, items, brands, at):
         return _by_id(items, found[0]), "exact"
     if entry["item_id"]:
         # A brand on its own ("Mama Lemon") is nothing to point out or to learn as a name.
-        only_brand = matcher.normalise(phrase) == matcher.normalise(entry.get("brand") or "")
+        only_brand = matcher.normalise(phrase) == matcher.normalise(
+            entry.get("brand") or ""
+        )
         return _by_id(items, entry["item_id"]), "exact" if only_brand else "ai"
-    return _create_item(phrase, _typed_unit(entry) or entry["base_unit"], items, at), "new"
+    return (
+        _create_item(phrase, _typed_unit(entry) or entry["base_unit"], items, at),
+        "new",
+    )
 
 
 def _without_brand(entry, items, brands):
@@ -313,7 +355,11 @@ def _when_it_happened(entry, at):
     day = structured.resolve_date(entry["on"], today)
     if day in (structured.BAD_DATE, structured.FUTURE_DATE):
         return day
-    return at if day == today else iso_utc(datetime(day.year, day.month, day.day, 12, tzinfo=SGT).timestamp())
+    return (
+        at
+        if day == today
+        else iso_utc(datetime(day.year, day.month, day.day, 12, tzinfo=SGT).timestamp())
+    )
 
 
 def _expiry_date(entry, happened):
@@ -324,7 +370,9 @@ def _expiry_date(entry, happened):
     """
     if not entry.get("expiry") or entry["action"] not in ("bought", "stock_count"):
         return None
-    day = structured.resolve_expiry(entry["expiry"], datetime.fromtimestamp(epoch(happened), SGT).date())
+    day = structured.resolve_expiry(
+        entry["expiry"], datetime.fromtimestamp(epoch(happened), SGT).date()
+    )
     return day if day == structured.BAD_EXPIRY else day.isoformat()
 
 
@@ -332,16 +380,31 @@ def _amount(entry, item):
     """The entry's total for this item (see structured.resolve_quantity), or why it can't be known."""
     if entry["action"] not in ("bought", "used", "stock_count", "price_check"):
         return NO_AMOUNT
-    amount = structured.resolve_quantity(entry["quantity"], item["base_unit"], item.get("pack_size"))
+    amount = structured.resolve_quantity(
+        entry["quantity"], item["base_unit"], item.get("pack_size")
+    )
     quantity = entry["quantity"] or {"kind": "packs", "packs": 1}
-    if entry["action"] == "used" and quantity["kind"] == "packs" and amount != structured.UNCLEAR_COUNT:
+    if (
+        entry["action"] == "used"
+        and quantity["kind"] == "packs"
+        and amount != structured.UNCLEAR_COUNT
+    ):
         # Packs used are the next ones to be used, at their own size: "/used aesop hand wash" is its 500 g bottle.
-        by_pack = model.packs_amount(store.list_events(item["item_id"]), item.get("pack_size"), quantity["packs"],
-                                     entry.get("brand"), item["base_unit"])
+        by_pack = model.packs_amount(
+            store.list_events(item["item_id"]),
+            item.get("pack_size"),
+            quantity["packs"],
+            entry.get("brand"),
+            item["base_unit"],
+        )
         if by_pack:
             qty, size = by_pack
             # With packs of different sizes, a count of packs times one size would be wrong, so only the total is kept.
-            return {"qty": qty, "packs": quantity["packs"] if size else None, "units_per_pack": None}
+            return {
+                "qty": qty,
+                "packs": quantity["packs"] if size else None,
+                "units_per_pack": None,
+            }
     return amount
 
 
@@ -349,30 +412,44 @@ def _typed_unit(entry):
     return (entry.get("quantity") or {}).get("unit")
 
 
-def _event_record(entry, amount, sender, happened, sent_at, how, expires_on=None) -> dict:
+def _event_record(
+    entry, amount, sender, happened, sent_at, how, expires_on=None
+) -> dict:
     total_price = round(entry["total_price"], 2) if entry["total_price"] else None
     home = config.home_currency()
     return {
         "action": entry["action"],
         **amount,
         "total_price": total_price,
-        "unit_price": round(total_price / amount["qty"], 6) if total_price and amount["qty"] else None,
+        "unit_price": (
+            round(total_price / amount["qty"], 6)
+            if total_price and amount["qty"]
+            else None
+        ),
         # What the price was paid in (the base currency when there is none), and the base currency itself.
         "currency": (entry.get("currency") or home) if total_price else home,
         "home_currency": home,
         "store": entry["store"],
         "brand": entry.get("brand"),
-        "adds": True if entry.get("adds") else None,  # "I have another 3": added to the count, not a new count
+        "adds": (
+            True if entry.get("adds") else None
+        ),  # "I have another 3": added to the count, not a new count
         "expires_on": expires_on,
         # "pink", "green tea fragrance": what tells this pack from the others, on what is at home.
-        "description": entry.get("description") if entry["action"] in ("bought", "stock_count") else None,
+        "description": (
+            entry.get("description")
+            if entry["action"] in ("bought", "stock_count")
+            else None
+        ),
         "user_id": sender["id"],
         "user_name": sender["name"],
         "raw_text": entry["raw"][:MAX_RAW_TEXT],
         "source": "chat",
         "parse_path": _parse_path(entry, how),
         "at": happened,
-        "logged_at": sent_at if happened != sent_at else None,  # only on an entry dated in the past
+        "logged_at": (
+            sent_at if happened != sent_at else None
+        ),  # only on an entry dated in the past
     }
 
 
@@ -390,8 +467,11 @@ def _add_home_price(record, entry, rate_book):
     written = entry.get("total_price_home")
     if written:
         home_total = written
-        rate = {"fx_to_home": currency.rate_figure(written / total), "fx_date": day.isoformat(),
-                "fx_source": rates.WRITTEN}
+        rate = {
+            "fx_to_home": currency.rate_figure(written / total),
+            "fx_date": day.isoformat(),
+            "fx_source": rates.WRITTEN,
+        }
     else:
         rate = rate_book.rate(record["currency"], day)
         if rate is None:
@@ -399,7 +479,9 @@ def _add_home_price(record, entry, rate_book):
         home_total = total * rate["fx_to_home"]
     record.update(rate)
     record["total_price_home"] = round(home_total, 2)
-    record["unit_price_home"] = round(home_total / record["qty"], 6) if record["qty"] else None
+    record["unit_price_home"] = (
+        round(home_total / record["qty"], 6) if record["qty"] else None
+    )
 
 
 def _price_verdict(item, record):
@@ -412,7 +494,9 @@ def _price_verdict(item, record):
         return None, None
     events = store.list_events(item["item_id"])
     now = epoch(record["at"])
-    verdict = pricing.verdict(record["unit_price"], pricing.price_points(events, now, record["currency"]))
+    verdict = pricing.verdict(
+        record["unit_price"], pricing.price_points(events, now, record["currency"])
+    )
     return verdict, pricing.home_comparison(record, events, now)
 
 
@@ -444,13 +528,17 @@ def _update_pack_size(item, events):
 def remember_for_undo(item, event, sk):
     """/undo goes by when an entry was logged, so an old receipt can be undone like anything else."""
     logged_at = event.get("logged_at") or event["at"]
-    store.add_recent_event(event["user_id"], logged_at + sk[sk.index("#"):], {
-        "event_pk": store.event_pk(item["item_id"]),
-        "event_sk": sk,
-        "item_name": item["name"],
-        "summary": replies.summary(item, event),
-        "at": logged_at,
-    })
+    store.add_recent_event(
+        event["user_id"],
+        logged_at + sk[sk.index("#") :],
+        {
+            "event_pk": store.event_pk(item["item_id"]),
+            "event_sk": sk,
+            "item_name": item["name"],
+            "summary": replies.summary(item, event),
+            "at": logged_at,
+        },
+    )
 
 
 def _update_brands(item, events):
@@ -461,7 +549,9 @@ def _update_brands(item, events):
     brands = []
     for event in events:
         brand = event.get("brand")
-        if brand and matcher.plain(brand) not in {matcher.plain(known) for known in brands}:
+        if brand and matcher.plain(brand) not in {
+            matcher.plain(known) for known in brands
+        }:
             brands.append(brand)
     if brands:
         item["brands"] = brands[-MAX_BRANDS:]
@@ -473,4 +563,7 @@ def _confirm_buttons(update_id, index, phrase) -> list:
     name = new_item_name(phrase)
     if len(name) > MAX_BUTTON_NAME:
         name = name[: MAX_BUTTON_NAME - 1] + "…"
-    return [("Same item", f"m:same:{update_id}:{index}"), (f"New item: {name}", f"m:new:{update_id}:{index}")]
+    return [
+        ("Same item", f"m:same:{update_id}:{index}"),
+        (f"New item: {name}", f"m:new:{update_id}:{index}"),
+    ]

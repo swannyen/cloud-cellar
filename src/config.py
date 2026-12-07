@@ -1,4 +1,5 @@
 """Environment variables and SSM secrets, cached per Lambda container."""
+
 import os
 
 import boto3

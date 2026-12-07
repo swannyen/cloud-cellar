@@ -5,12 +5,15 @@ event's qty. Built so far: stock, status, which brands the stock is, and what to
 use next by expiry date. Usage rates, run-out predictions and snoozing
 (PLAN.md §8.1) are added in Phase 3.
 """
+
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import matcher
 
-SGT = timezone(timedelta(hours=8))  # a stocktake is one day's counts, by the household's clock
+SGT = timezone(
+    timedelta(hours=8)
+)  # a stocktake is one day's counts, by the household's clock
 
 
 def replay(events, pack_size=None) -> dict:
@@ -33,7 +36,9 @@ def replay(events, pack_size=None) -> dict:
         elif action == "used":
             # Only what is known to be there can be counted down.
             if counted:
-                status = "out" if stock.total() == 0 else _level(stock.total(), pack_size)
+                status = (
+                    "out" if stock.total() == 0 else _level(stock.total(), pack_size)
+                )
         elif action in ("opened_last", "finished"):
             # "- aesop hand wash" is about Aesop: with other brands still there, the item isn't out or low.
             if stock.others_left(event):
@@ -42,7 +47,11 @@ def replay(events, pack_size=None) -> dict:
                 status = "low" if action == "opened_last" else "out"
         # still_have and price_check don't change stock (still_have snoozes nudges in Phase 3).
         last_event_at = event.get("at", last_event_at)
-    return {"status": status, "stock_est": stock.total(), "last_event_at": last_event_at}
+    return {
+        "status": status,
+        "stock_est": stock.total(),
+        "last_event_at": last_event_at,
+    }
 
 
 def brands_left(events, pack_size=None) -> list:
@@ -60,7 +69,9 @@ def brands_left(events, pack_size=None) -> list:
     for lot in stock.lots:
         left[lot.brand] = _rounded(left.get(lot.brand, 0) + lot.amount)
     unbranded = left.pop(None, 0)
-    return [(stock.spellings[brand], amount) for brand, amount in left.items()] + ([(None, unbranded)] if unbranded else [])
+    return [(stock.spellings[brand], amount) for brand, amount in left.items()] + (
+        [(None, unbranded)] if unbranded else []
+    )
 
 
 def batches_left(events, pack_size=None, base_unit=None) -> list:
@@ -78,8 +89,13 @@ def batches_left(events, pack_size=None, base_unit=None) -> list:
     for event in events:
         stock.apply(event)
     return [
-        {"brand": stock.spellings.get(lot.brand), "description": lot.description, "amount": lot.amount,
-         "expires_on": lot.expires_on, "size": lot.size}
+        {
+            "brand": stock.spellings.get(lot.brand),
+            "description": lot.description,
+            "amount": lot.amount,
+            "expires_on": lot.expires_on,
+            "size": lot.size,
+        }
         for lot in _use_order(stock.lots)
     ]
 
@@ -87,11 +103,14 @@ def batches_left(events, pack_size=None, base_unit=None) -> list:
 @dataclass
 class _Lot:
     """Some of an item that came in together: one purchase, or one line of a count."""
-    brand: str | None              # without capitals or punctuation
-    amount: float                  # base units still there
+
+    brand: str | None  # without capitals or punctuation
+    amount: float  # base units still there
     expires_on: str | None = None  # ISO date
-    size: float | None = None      # base units in one pack
-    description: str | None = None  # "pink", "green tea fragrance": what tells it from the item's other lots
+    size: float | None = None  # base units in one pack
+    description: str | None = (
+        None  # "pink", "green tea fragrance": what tells it from the item's other lots
+    )
 
 
 class _Stock:
@@ -112,9 +131,13 @@ class _Stock:
         self.pack_size = pack_size
         self.base_unit = base_unit
         self.lots = []
-        self.known = False      # no figure until something is bought, counted or runs out
-        self.spellings = {}     # brand without capitals or punctuation -> the brand as first written
-        self.stocktake = None   # (day, {brand: the message that last counted it}) for today's counts
+        self.known = False  # no figure until something is bought, counted or runs out
+        self.spellings = (
+            {}
+        )  # brand without capitals or punctuation -> the brand as first written
+        self.stocktake = (
+            None  # (day, {brand: the message that last counted it}) for today's counts
+        )
 
     def total(self):
         return _rounded(sum(lot.amount for lot in self.lots)) if self.known else None
@@ -167,18 +190,26 @@ class _Stock:
             self._add(brand, qty, event)
             return
         day, message = _day(event), _message(event)
-        counted = self.stocktake[1] if self.stocktake and self.stocktake[0] == day else None
+        counted = (
+            self.stocktake[1] if self.stocktake and self.stocktake[0] == day else None
+        )
         # A recount with no brand, when nothing branded has been counted that day, starts the stocktake over.
-        if counted is None or (brand is None and set(counted) == {None} and counted[None] != message):
+        if counted is None or (
+            brand is None and set(counted) == {None} and counted[None] != message
+        ):
             if brand:
                 self.lots = []
                 self._add(brand, qty, event)
             else:
-                _set_total(self.lots, self._lot(None, qty, event))  # says nothing about brands, so the earlier ones are kept
+                _set_total(
+                    self.lots, self._lot(None, qty, event)
+                )  # says nothing about brands, so the earlier ones are kept
             self.stocktake = (day, {brand: message})
             return
         if counted.get(brand, message) != message:
-            self.lots = [lot for lot in self.lots if lot.brand != brand]   # counted again: the new figure replaces it
+            self.lots = [
+                lot for lot in self.lots if lot.brand != brand
+            ]  # counted again: the new figure replaces it
         self._add(brand, qty, event)
         counted[brand] = message
 
@@ -187,10 +218,18 @@ class _Stock:
             self.lots.append(self._lot(brand, qty, event))
 
     def _lot(self, brand, qty, event):
-        size = event.get("units_per_pack") or (qty / event["packs"] if event.get("packs") else None)
+        size = event.get("units_per_pack") or (
+            qty / event["packs"] if event.get("packs") else None
+        )
         if not size and event["action"] == "bought" and self.base_unit in ("g", "ml"):
-            size = qty   # "+ hand wash 500ml" is a bottle of 500 ml; a count of "1.6 kg" says nothing about bottles
-        return _Lot(brand, qty, event.get("expires_on"), _rounded(size) if size else None, event.get("description"))
+            size = qty  # "+ hand wash 500ml" is a bottle of 500 ml; a count of "1.6 kg" says nothing about bottles
+        return _Lot(
+            brand,
+            qty,
+            event.get("expires_on"),
+            _rounded(size) if size else None,
+            event.get("description"),
+        )
 
 
 def _level(stock, pack_size) -> str:
@@ -199,7 +238,11 @@ def _level(stock, pack_size) -> str:
 
 def _day(event):
     at = event.get("at")
-    return datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(SGT).date() if at else None
+    return (
+        datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(SGT).date()
+        if at
+        else None
+    )
 
 
 def _message(event):
@@ -210,7 +253,14 @@ def _message(event):
 
 def _use_order(lots, brand=None) -> list:
     """The lots in the order to use them: the named brand's first, then what expires first, then the oldest."""
-    return sorted(lots, key=lambda lot: (not (brand and lot.brand == brand), lot.expires_on is None, lot.expires_on or ""))
+    return sorted(
+        lots,
+        key=lambda lot: (
+            not (brand and lot.brand == brand),
+            lot.expires_on is None,
+            lot.expires_on or "",
+        ),
+    )
 
 
 def _take(lots, amount, brand=None):

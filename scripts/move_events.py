@@ -16,6 +16,7 @@ Each entry is moved as it is: its time, numbers, price, store and message stay
 the same. Afterwards both items' stock, status and pack size are worked out
 again from the entries they now hold.
 """
+
 import argparse
 import re
 import sys
@@ -47,16 +48,30 @@ def plan(source_id, target_id, text, name=None):
     if source_id == target_id:
         raise MoveError("The two items are the same.")
     wanted = text.lower()
-    entries = [event for event in store.list_events(source_id) if wanted in (event.get("raw_text") or "").lower()]
+    entries = [
+        event
+        for event in store.list_events(source_id)
+        if wanted in (event.get("raw_text") or "").lower()
+    ]
     target = store.get_item(target_id)
     if target is not None:
         return source, target, entries, False
     if not name:
-        raise MoveError(f'There is no item "{target_id}" yet. Give it a name with --name to create it.')
+        raise MoveError(
+            f'There is no item "{target_id}" yet. Give it a name with --name to create it.'
+        )
     if not ITEM_ID.fullmatch(target_id) or len(target_id) > apply.MAX_SLUG:
-        raise MoveError(f'"{target_id}" can\'t be an item ID. Use lowercase words joined by hyphens, like hand-masks.')
+        raise MoveError(
+            f'"{target_id}" can\'t be an item ID. Use lowercase words joined by hyphens, like hand-masks.'
+        )
     created_at = min((event["at"] for event in entries), default=None)
-    target = {"item_id": target_id, "name": name, "aliases": [], "base_unit": source["base_unit"], "created_at": created_at}
+    target = {
+        "item_id": target_id,
+        "name": name,
+        "aliases": [],
+        "base_unit": source["base_unit"],
+        "created_at": created_at,
+    }
     return source, target, entries, True
 
 
@@ -76,14 +91,16 @@ def move(source_id, target_id, text, name=None):
         _repoint_undo(target, event)
         _drop_pending(source_pk, sk)
     apply.refresh_item(target)
-    apply.refresh_item(source)   # an item left with no entries is removed
+    apply.refresh_item(source)  # an item left with no entries is removed
     return source, target, entries, is_new
 
 
 def _repoint_undo(target, event):
     """/undo has to find a recent entry where it lives now."""
     user_id, sk = event.get("user_id"), event["sk"]
-    if user_id is not None and any(recent["event_sk"] == sk for recent in store.list_recent_events(user_id)):
+    if user_id is not None and any(
+        recent["event_sk"] == sk for recent in store.list_recent_events(user_id)
+    ):
         apply.remember_for_undo(target, event, sk)
 
 
@@ -99,36 +116,56 @@ def describe(item) -> str:
     if store.get_item(item["item_id"]) is None:
         return "no entries left, so the item is gone"
     unit, stock, pack = item["base_unit"], item.get("stock_est"), item.get("pack_size")
-    return ", ".join([
-        f"{len(store.list_events(item['item_id']))} entries",
-        replies.quantity(stock, unit) if stock is not None else "stock unknown",
-        f"pack of {replies.quantity(pack, unit)}" if pack else "no pack size",
-    ])
+    return ", ".join(
+        [
+            f"{len(store.list_events(item['item_id']))} entries",
+            replies.quantity(stock, unit) if stock is not None else "stock unknown",
+            f"pack of {replies.quantity(pack, unit)}" if pack else "no pack size",
+        ]
+    )
 
 
 def main() -> int:
     args = argparse.ArgumentParser(description="Move entries from one item to another.")
-    args.add_argument("source", help="ID of the item the entries are filed under now, e.g. face-masks")
+    args.add_argument(
+        "source", help="ID of the item the entries are filed under now, e.g. face-masks"
+    )
     args.add_argument("target", help="ID of the item they belong to, e.g. hand-masks")
-    args.add_argument("--text", required=True, help="move the entries whose original message contains this")
-    args.add_argument("--name", help="name for the target item, if it has to be created")
-    args.add_argument("--write", action="store_true", help="make the move (default: only show it)")
+    args.add_argument(
+        "--text",
+        required=True,
+        help="move the entries whose original message contains this",
+    )
+    args.add_argument(
+        "--name", help="name for the target item, if it has to be created"
+    )
+    args.add_argument(
+        "--write", action="store_true", help="make the move (default: only show it)"
+    )
     options = args.parse_args()
 
     live_table.use_live_table()
     try:
         action = move if options.write else plan
-        source, target, entries, is_new = action(options.source, options.target, options.text, options.name)
+        source, target, entries, is_new = action(
+            options.source, options.target, options.text, options.name
+        )
     except MoveError as err:
         print(err, file=sys.stderr)
         return 2
     verb = "Moved" if options.write else "Would move"
     new = " (new item)" if is_new else ""
-    print(f"{verb} {len(entries)} of {source['name']}'s entries to {target['name']}{new}:")
+    print(
+        f"{verb} {len(entries)} of {source['name']}'s entries to {target['name']}{new}:"
+    )
     for event in entries:
-        print(f"  {event['sk'][:16]}  {replies.summary(target, event)}  <- {event.get('raw_text')!r}")
+        print(
+            f"  {event['sk'][:16]}  {replies.summary(target, event)}  <- {event.get('raw_text')!r}"
+        )
     if not entries:
-        print(f'  none: no entry of {source["name"]} has "{options.text}" in its message')
+        print(
+            f'  none: no entry of {source["name"]} has "{options.text}" in its message'
+        )
     elif options.write:
         print(f"{source['name']} now: {describe(source)}")
         print(f"{target['name']} now: {describe(target)}")

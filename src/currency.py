@@ -6,6 +6,7 @@ Every price is kept in the currency it was paid in. The base currency
 (HOME_CURRENCY, SGD) is what a plain "$" or a bare 12.90 means, and what
 prices in other currencies are compared in.
 """
+
 import math
 import os
 import re
@@ -24,7 +25,11 @@ CURRENCIES = {
     "MYR": {"sign": "RM", "before": ("rm", "myr"), "after": ("myr", "rm", "ringgit")},
     "USD": {"sign": "US$", "before": ("us$", "usd"), "after": ("usd",)},
     # "¥" is yuan while JPY isn't tracked. Adding JPY means deciding what "¥" means first.
-    "CNY": {"sign": "¥", "before": ("¥", "￥", "rmb", "cny"), "after": ("cny", "rmb", "yuan", "元")},
+    "CNY": {
+        "sign": "¥",
+        "before": ("¥", "￥", "rmb", "cny"),
+        "after": ("cny", "rmb", "yuan", "元"),
+    },
 }
 
 # Currencies people may write that aren't tracked. A line priced in one is refused, so that the
@@ -75,7 +80,7 @@ def show(amount, code=None) -> str:
 
 
 def show_rate(code, fx_to_home) -> str:
-    """"RM1 = $0.315": what one unit of the currency is worth in the base currency."""
+    """ "RM1 = $0.315": what one unit of the currency is worth in the base currency."""
     return f"{sign(code)}1 = {HOME_SIGN}{rate_text(fx_to_home)}"
 
 
@@ -104,14 +109,18 @@ def code_for(word):
     if word == HOME_SIGN:
         return home()
     for code, markers in {**CURRENCIES, **UNTRACKED}.items():
-        if word == code.lower() or word in markers["before"] or word in markers["after"]:
+        if (
+            word == code.lower()
+            or word in markers["before"]
+            or word in markers["after"]
+        ):
             return code
     return None
 
 
 # --- Reading prices -------------------------------------------------------------
 
-_AMOUNT = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"   # "1,200" before "1200", so the comma isn't left over
+_AMOUNT = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"  # "1,200" before "1200", so the comma isn't left over
 
 
 def _markers(side) -> dict:
@@ -124,19 +133,26 @@ def _markers(side) -> dict:
     return found
 
 
-_BEFORE = {**_markers("before"), HOME_SIGN: None}   # None: the base currency, whichever it is
+_BEFORE = {
+    **_markers("before"),
+    HOME_SIGN: None,
+}  # None: the base currency, whichever it is
 _AFTER = _markers("after")
 
 
 def _alternation(markers) -> str:
     # Longest first, so that "us$" is tried before "$" and "rmb" before "rm".
-    return "|".join(re.escape(marker) for marker in sorted(markers, key=len, reverse=True))
+    return "|".join(
+        re.escape(marker) for marker in sorted(markers, key=len, reverse=True)
+    )
 
 
 _BEFORE_ALT, _AFTER_ALT = _alternation(_BEFORE), _alternation(_AFTER)
 # One token that is a price: a marker in front, or one after, touching the amount.
 _TOKEN = re.compile(
-    rf"(?P<before>{_BEFORE_ALT})?(?P<amount>{_AMOUNT})(?P<after>{_AFTER_ALT})?", re.IGNORECASE)
+    rf"(?P<before>{_BEFORE_ALT})?(?P<amount>{_AMOUNT})(?P<after>{_AFTER_ALT})?",
+    re.IGNORECASE,
+)
 # The same, written anywhere in a text. A marker in front isn't part of a word ("farm 12"), and
 # one after isn't the start of a word ("12 yen" but not "12 yenta") or the marker of the next
 # amount ("RM18 SGD5.70"). Only Latin letters count, since Chinese is written without spaces ("¥50一包").
@@ -148,13 +164,21 @@ _IN_TEXT = re.compile(
 )
 # A marked price with the marker touching, for the patterns below (after join_markers).
 _MARKED = rf"(?:(?:{_BEFORE_ALT})(?:{_AMOUNT})|(?:{_AMOUNT})(?:{_AFTER_ALT}))"
-_SPACE_AFTER_MARKER = re.compile(rf"(?<![^\s(/=≈~])({_BEFORE_ALT})\s(?=\d)", re.IGNORECASE)   # "RM 12"
-_SPACE_BEFORE_MARKER = re.compile(rf"(\d)\s({_AFTER_ALT}){_NOT_AFTER}", re.IGNORECASE)          # "50 yuan"
+_SPACE_AFTER_MARKER = re.compile(
+    rf"(?<![^\s(/=≈~])({_BEFORE_ALT})\s(?=\d)", re.IGNORECASE
+)  # "RM 12"
+_SPACE_BEFORE_MARKER = re.compile(
+    rf"(\d)\s({_AFTER_ALT}){_NOT_AFTER}", re.IGNORECASE
+)  # "50 yuan"
 # A price in the forms below: a marked one, or a bare amount with two decimals, which is in the base currency.
 _PRICED = rf"(?:{_MARKED}|(?<![\w.,])\d+\.\d\d(?![\w.]))"
-_BRACKETED = re.compile(rf"\(\s*[~≈]?\s*({_PRICED})\s*\)", re.IGNORECASE)                       # "($5.70)", "(5.70)"
-_BETWEEN = re.compile(rf"({_PRICED})\s*[/=≈~]\s*(?=[~≈]?\s*{_PRICED})", re.IGNORECASE)          # "RM18 / $5.70"
-_ABOUT = re.compile(rf"(?<!\S)[~≈]\s*(?={_PRICED})", re.IGNORECASE)                               # "~$5.70", "~5.70"
+_BRACKETED = re.compile(
+    rf"\(\s*[~≈]?\s*({_PRICED})\s*\)", re.IGNORECASE
+)  # "($5.70)", "(5.70)"
+_BETWEEN = re.compile(
+    rf"({_PRICED})\s*[/=≈~]\s*(?=[~≈]?\s*{_PRICED})", re.IGNORECASE
+)  # "RM18 / $5.70"
+_ABOUT = re.compile(rf"(?<!\S)[~≈]\s*(?={_PRICED})", re.IGNORECASE)  # "~$5.70", "~5.70"
 
 
 def join_markers(text) -> str:
@@ -181,7 +205,9 @@ def read_price(token):
     match = _TOKEN.fullmatch(token)
     if not match or not (match["before"] or match["after"]):
         return None
-    codes = {_currency(match["before"], _BEFORE), _currency(match["after"], _AFTER)} - {False}
+    codes = {_currency(match["before"], _BEFORE), _currency(match["after"], _AFTER)} - {
+        False
+    }
     if len(codes) != 1:
         return None
     code = codes.pop()
@@ -208,11 +234,15 @@ def money_in(text) -> list:
     found = []
 
     def take(match):
-        found.append((_amount(match["amount1"] or match["amount2"]), _match_currency(match)))
+        found.append(
+            (_amount(match["amount1"] or match["amount2"]), _match_currency(match))
+        )
         return " "
 
     rest = _IN_TEXT.sub(take, join_markers(text))
-    return found + [(float(number), None) for number in re.findall(r"\d+(?:\.\d+)?", rest)]
+    return found + [
+        (float(number), None) for number in re.findall(r"\d+(?:\.\d+)?", rest)
+    ]
 
 
 def _match_currency(match):

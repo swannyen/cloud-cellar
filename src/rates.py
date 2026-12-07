@@ -8,6 +8,7 @@ fetches rates on a schedule, and there is no setting a rate by hand.
 
 A rate here is always fx_to_home: base-currency units for 1 unit of the currency.
 """
+
 import json
 import logging
 import math
@@ -23,17 +24,17 @@ logger = logging.getLogger()
 API_URL = "https://api.frankfurter.dev/v2/rates"
 TIMEOUT_SECONDS = 5
 USER_AGENT = "cloud-cellar-bot"
-FALLBACK_DAYS = 7           # how old a saved rate may be when the day's own can't be had
-WRITTEN, FRANKFURTER = "written", "frankfurter"   # the fx_source values
+FALLBACK_DAYS = 7  # how old a saved rate may be when the day's own can't be had
+WRITTEN, FRANKFURTER = "written", "frankfurter"  # the fx_source values
 
 
 class RateBook:
     """The rates for one message: the saved records are read once, and each day is fetched at most once."""
 
     def __init__(self, today):
-        self.today = today      # the Singapore date the message was sent
-        self._records = None    # sk -> saved FX record
-        self._tried = set()     # days already asked of Frankfurter
+        self.today = today  # the Singapore date the message was sent
+        self._records = None  # sk -> saved FX record
+        self._tried = set()  # days already asked of Frankfurter
 
     def rate(self, code, day):
         """{"fx_to_home", "fx_date", "fx_source"} for the currency on a day (a date), or None."""
@@ -43,8 +44,14 @@ class RateBook:
             self._tried.add(day)
             fetched = fetch_rates(day, self.today)
             if fetched:
-                record = {**_merged(records.get(day.isoformat()), fetched), "sk": day.isoformat()}
-                store.save_fx(day.isoformat(), {key: value for key, value in record.items() if key != "sk"})
+                record = {
+                    **_merged(records.get(day.isoformat()), fetched),
+                    "sk": day.isoformat(),
+                }
+                store.save_fx(
+                    day.isoformat(),
+                    {key: value for key, value in record.items() if key != "sk"},
+                )
                 records[day.isoformat()] = record
                 found = _day_rate(record, code)
         return found or _recent_rate(code, day, records)
@@ -83,7 +90,10 @@ def fetch_rates(day, today) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             rows = json.load(response)
-    except (OSError, ValueError) as err:   # URLError, HTTPError, timeouts, and a body that isn't JSON
+    except (
+        OSError,
+        ValueError,
+    ) as err:  # URLError, HTTPError, timeouts, and a body that isn't JSON
         logger.warning("exchange rates for %s: %s", day, type(err).__name__)
         return {}
     rates = {}
@@ -102,8 +112,14 @@ def _merged(saved, fetched) -> dict:
     """The day's record with the fetched rates added to what was saved for it before."""
     saved = saved or {}
     return {
-        "rates": {**saved.get("rates", {}), **{code: found["rate"] for code, found in fetched.items()}},
-        "dates": {**saved.get("dates", {}), **{code: found["date"] for code, found in fetched.items()}},
+        "rates": {
+            **saved.get("rates", {}),
+            **{code: found["rate"] for code, found in fetched.items()},
+        },
+        "dates": {
+            **saved.get("dates", {}),
+            **{code: found["date"] for code, found in fetched.items()},
+        },
         "source": FRANKFURTER,
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -123,10 +139,17 @@ def _day_rate(record, code):
 def _recent_rate(code, day, records):
     """The newest saved rate from the FALLBACK_DAYS before the day, or None."""
     found = newest_saved(code, records, before=day)
-    if found and date.fromisoformat(found["fx_date"]) >= day - timedelta(days=FALLBACK_DAYS):
+    if found and date.fromisoformat(found["fx_date"]) >= day - timedelta(
+        days=FALLBACK_DAYS
+    ):
         return found
     return None
 
 
 def _positive(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )

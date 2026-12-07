@@ -13,6 +13,7 @@ From the repo root:
 The table is found from the CloudFormation stack (STACK_NAME, default nuffnuffbot),
 unless TABLE_NAME is set.
 """
+
 import argparse
 import copy
 import sys
@@ -39,17 +40,29 @@ def recomputed(item, events) -> dict:
 def describe(item) -> str:
     unit = item["base_unit"]
     stock, pack = item.get("stock_est"), item.get("pack_size")
-    return ", ".join([
-        str(item.get("status")),
-        replies.quantity(stock, unit) if stock is not None else "stock unknown",
-        f"pack of {replies.quantity(pack, unit)}" if pack else "no pack size",
-        "brands: " + ", ".join(item["brands"]) if item.get("brands") else "no brands",
-    ])
+    return ", ".join(
+        [
+            str(item.get("status")),
+            replies.quantity(stock, unit) if stock is not None else "stock unknown",
+            f"pack of {replies.quantity(pack, unit)}" if pack else "no pack size",
+            (
+                "brands: " + ", ".join(item["brands"])
+                if item.get("brands")
+                else "no brands"
+            ),
+        ]
+    )
 
 
 def main() -> int:
-    args = argparse.ArgumentParser(description="Recompute each item's cached state from its events.")
-    args.add_argument("--write", action="store_true", help="save the recomputed state (default: only show it)")
+    args = argparse.ArgumentParser(
+        description="Recompute each item's cached state from its events."
+    )
+    args.add_argument(
+        "--write",
+        action="store_true",
+        help="save the recomputed state (default: only show it)",
+    )
     options = args.parse_args()
 
     live_table.use_live_table()
@@ -67,7 +80,9 @@ def main() -> int:
         print(f"{item['item_id']}: {describe(item)}  ->  {describe(after)}")
         if options.write:
             apply.refresh_item(item)
-    print(f"\n{changed} item(s) {'updated' if options.write else 'would change; run again with --write to save'}.")
+    print(
+        f"\n{changed} item(s) {'updated' if options.write else 'would change; run again with --write to save'}."
+    )
     return 0
 
 

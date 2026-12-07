@@ -1,4 +1,5 @@
 """Button tap tests (PLAN.md §4.3): the match confirmations. Telegram and the AI are faked."""
+
 import unittest
 from unittest import mock
 
@@ -18,7 +19,12 @@ MESSAGE_ID = 55
 
 def keyboard(*rows):
     """A message's buttons as Telegram sends them back with a tap."""
-    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row] for row in rows]}
+    return {
+        "inline_keyboard": [
+            [{"text": label, "callback_data": data} for label, data in row]
+            for row in rows
+        ]
+    }
 
 
 class ButtonTestCase(unittest.TestCase):
@@ -26,7 +32,11 @@ class ButtonTestCase(unittest.TestCase):
         self.table = FakeTable()
         patches = [
             mock.patch.object(store, "_table", self.table),
-            mock.patch.object(ai, "match_item", return_value=ai.ItemMatch("face-masks", "Face masks", "piece")),
+            mock.patch.object(
+                ai,
+                "match_item",
+                return_value=ai.ItemMatch("face-masks", "Face masks", "piece"),
+            ),
             mock.patch.object(buttons.telegram_api, "answer_callback_query"),
             mock.patch.object(buttons.telegram_api, "edit_buttons"),
         ]
@@ -34,15 +44,35 @@ class ButtonTestCase(unittest.TestCase):
         for patch in patches:
             self.addCleanup(patch.stop)
         self.answer, self.edit = started[2], started[3]
-        store.create_item({"item_id": "face-masks", "name": "Face masks", "base_unit": "piece", "aliases": []})
+        store.create_item(
+            {
+                "item_id": "face-masks",
+                "name": "Face masks",
+                "base_unit": "piece",
+                "aliases": [],
+            }
+        )
 
     def guess(self, text="+ hand masks 10 pcs $1.45 from taobao", update_id=5):
         """Record a guessed match and return its button rows."""
-        return apply.apply_entries(entries(text), items=store.list_items(), sender=MEI, update_id=update_id, at=AT)[2]
+        return apply.apply_entries(
+            entries(text),
+            items=store.list_items(),
+            sender=MEI,
+            update_id=update_id,
+            at=AT,
+        )[2]
 
     def tap(self, data, rows=()):
-        callback = {"id": "cb1", "data": data,
-                    "message": {"message_id": MESSAGE_ID, "chat": {"id": CHAT}, "reply_markup": keyboard(*rows)}}
+        callback = {
+            "id": "cb1",
+            "data": data,
+            "message": {
+                "message_id": MESSAGE_ID,
+                "chat": {"id": CHAT},
+                "reply_markup": keyboard(*rows),
+            },
+        }
         buttons.handle(callback, CHAT)
 
     def toast(self):
@@ -55,7 +85,9 @@ class MatchConfirmationTest(ButtonTestCase):
         rows = self.guess()
         self.tap("m:same:5:0", rows)
         self.assertEqual(self.toast(), ("cb1", "Saved: 'hand masks' = Face masks"))
-        self.assertEqual(store.get_item("face-masks")["aliases"], ["hand mask"])  # stored normalised
+        self.assertEqual(
+            store.get_item("face-masks")["aliases"], ["hand mask"]
+        )  # stored normalised
         self.assertEqual(self.table.keys("PEND#"), [])
         self.edit.assert_called_once_with(CHAT, MESSAGE_ID, [])
 
@@ -64,7 +96,7 @@ class MatchConfirmationTest(ButtonTestCase):
         self.tap("m:new:5:0", rows)
         self.assertEqual(self.toast(), ("cb1", "Made a new item: Hand masks"))
         self.assertEqual(store.list_events("face-masks"), [])
-        event, = store.list_events("hand-masks")
+        (event,) = store.list_events("hand-masks")
         self.assertEqual((event["qty"], event["store"]), (10, "Taobao"))
         self.assertEqual(self.table.keys("PEND#"), [])
         self.edit.assert_called_once_with(CHAT, MESSAGE_ID, [])
@@ -73,7 +105,9 @@ class MatchConfirmationTest(ButtonTestCase):
         rows = self.guess("+ hand masks 10pcs\n+ foot masks 5pcs")
         self.assertEqual(len(rows), 2)
         self.tap("m:new:5:1", rows)
-        self.edit.assert_called_once_with(CHAT, MESSAGE_ID, keyboard(rows[0])["inline_keyboard"])
+        self.edit.assert_called_once_with(
+            CHAT, MESSAGE_ID, keyboard(rows[0])["inline_keyboard"]
+        )
         self.assertEqual(self.table.keys("PEND#"), [("PEND#5#0", "-")])
         self.assertIsNotNone(store.get_item("foot-masks"))
 
@@ -86,8 +120,13 @@ class MatchConfirmationTest(ButtonTestCase):
         self.assertIsNone(store.get_item("hand-masks"))
 
     def test_expired_confirmation_says_what_to_use_instead(self):
-        self.tap("m:same:999:0", [[("Same item", "m:same:999:0"), ("New item: X", "m:new:999:0")]])
-        self.assertEqual(self.toast(), ("cb1", "Too old to change — use /alias or /undo"))
+        self.tap(
+            "m:same:999:0",
+            [[("Same item", "m:same:999:0"), ("New item: X", "m:new:999:0")]],
+        )
+        self.assertEqual(
+            self.toast(), ("cb1", "Too old to change — use /alias or /undo")
+        )
         self.edit.assert_called_once_with(CHAT, MESSAGE_ID, [])
 
     def test_entry_undone_before_the_tap(self):

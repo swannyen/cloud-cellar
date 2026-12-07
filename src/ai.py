@@ -5,6 +5,7 @@ The AI is never trusted with facts that are written in the message: stores,
 prices and quantities are read by code, and ground_free_text drops anything
 the fallback returns that isn't in the text.
 """
+
 import math
 import re
 from collections import Counter
@@ -15,7 +16,15 @@ import currency
 import matcher
 import structured
 
-ACTIONS = ("bought", "used", "stock_count", "opened_last", "finished", "still_have", "price_check")
+ACTIONS = (
+    "bought",
+    "used",
+    "stock_count",
+    "opened_last",
+    "finished",
+    "still_have",
+    "price_check",
+)
 BASE_UNITS = ("piece", "roll", "sheet", "g", "ml")
 MAX_NAME_LENGTH = 60
 MAX_DESCRIPTION_LENGTH = 40
@@ -52,8 +61,8 @@ base_unit: how it is sold: "g" by weight, "ml" for liquids, "roll", "sheet", or 
 
 @dataclass
 class ItemMatch:
-    item_id: str | None   # a tracked item's ID, or None when the phrase is something new
-    name: str             # the name for a new item; "" when the phrase isn't a household product
+    item_id: str | None  # a tracked item's ID, or None when the phrase is something new
+    name: str  # the name for a new item; "" when the phrase isn't a household product
     base_unit: str
     usage: dict = field(default_factory=dict)
 
@@ -61,7 +70,9 @@ class ItemMatch:
 def match_item(phrase, items) -> ItemMatch:
     """Ask Claude which tracked item a phrase means. Raises claude_api.ClaudeError on failure."""
     data, message = claude_api.complete_json(
-        ITEM_MATCH_PROMPT, item_match_content(phrase, items), ITEM_MATCH_SCHEMA,
+        ITEM_MATCH_PROMPT,
+        item_match_content(phrase, items),
+        ITEM_MATCH_SCHEMA,
         max_tokens=ITEM_MATCH_MAX_TOKENS,
     )
     match = normalise_item_match(data, {item["item_id"] for item in items})
@@ -95,8 +106,17 @@ def normalise_item_match(data, known_ids) -> ItemMatch:
 # A free-text line is only sent to Claude if it has a number, a price, a tracked
 # item's name or one of these, so ordinary chat costs nothing.
 LOG_WORDS = (
-    "bought", "finished", "finish", "used up", "ran out", "run out", "running out",
-    "running low", "no more", "habis", "restocked",
+    "bought",
+    "finished",
+    "finish",
+    "used up",
+    "ran out",
+    "run out",
+    "running out",
+    "running low",
+    "no more",
+    "habis",
+    "restocked",
 )
 _LOG_SIGNS = re.compile(r"[\d$]|\b(?:" + "|".join(LOG_WORDS) + r")\b", re.IGNORECASE)
 
@@ -104,7 +124,9 @@ _LOG_SIGNS = re.compile(r"[\d$]|\b(?:" + "|".join(LOG_WORDS) + r")\b", re.IGNORE
 _TOTAL_WORDS = re.compile(
     r"\b(?:total|altogether|all together|in all|for everything|for both|for the lot|combined)\b|一共|总共"
 )
-_TOTAL_TOKEN = re.compile(r"\$?\d+(?:\.\d+)?|[^\W\d_]+|[,;:()]|\.(?!\d)")  # a number, a word, or the end of a clause
+_TOTAL_TOKEN = re.compile(
+    r"\$?\d+(?:\.\d+)?|[^\W\d_]+|[,;:()]|\.(?!\d)"
+)  # a number, a word, or the end of a clause
 TOTAL_REACH = 4  # how many words may lie between the price and the word
 PRICED_ACTIONS = ("bought", "price_check")  # the entries a price can belong to
 
@@ -135,9 +157,19 @@ FREE_TEXT_SCHEMA = {
                     "description": _NULLABLE_STRING,
                 },
                 "required": [
-                    "action", "item_id", "item_name", "base_unit", "quantity_text",
-                    "total_price", "currency", "total_price_home", "store", "brand", "adds_to_count",
-                    "expiry_text", "description",
+                    "action",
+                    "item_id",
+                    "item_name",
+                    "base_unit",
+                    "quantity_text",
+                    "total_price",
+                    "currency",
+                    "total_price_home",
+                    "store",
+                    "brand",
+                    "adds_to_count",
+                    "expiry_text",
+                    "description",
                 ],
                 "additionalProperties": False,
             },
@@ -336,7 +368,9 @@ def parse_free_text(text, sender_name, items, today, brands=()) -> Parsed:
     user = free_text_content(text, sender_name, items, today, brands)
     data, message = claude_api.complete_json(FREE_TEXT_PROMPT, user, FREE_TEXT_SCHEMA)
     events, clarify = normalise_free_text(data, {item["item_id"] for item in items})
-    return Parsed(events, clarify, message.get("usage") or {}, message.get("model") or "")
+    return Parsed(
+        events, clarify, message.get("usage") or {}, message.get("model") or ""
+    )
 
 
 def free_text_content(text, sender_name, items, today, brands=()) -> str:
@@ -348,7 +382,9 @@ def free_text_content(text, sender_name, items, today, brands=()) -> str:
     ]
     for item in items:
         aliases = ", ".join(item.get("aliases") or [])
-        lines.append(f"{item['item_id']} | {item['name']} | {item['base_unit']} | {aliases}".rstrip())
+        lines.append(
+            f"{item['item_id']} | {item['name']} | {item['base_unit']} | {aliases}".rstrip()
+        )
     if not items:
         lines.append("(none yet)")
     known = matcher.known_brands(items, brands)
@@ -388,7 +424,9 @@ def ground_free_text(events, text, stores=(), units=None, brands=()) -> list:
     tracked is dropped, with the currency in the entry's "untracked_currency".
     """
     stores_read = [
-        found for line in text.splitlines() if (found := structured.find_store(line, stores))[0]
+        found
+        for line in text.splitlines()
+        if (found := structured.find_store(line, stores))[0]
     ]
     # A price counts once for each time it is written: one total put on three items backs none of them.
     # An expiry isn't the day something was bought ("expires on 31/12/2026"), so it is taken out first.
@@ -399,18 +437,31 @@ def ground_free_text(events, text, stores=(), units=None, brands=()) -> list:
     for amount, code in money:
         marks.setdefault(round(amount, 2), set()).add(code)
     # An SGD value only uses up a written price beside a foreign one; next to an SGD price it is a repeat.
-    used = Counter(round(event["total_price"], 2) for event in events if event["total_price"] is not None)
-    used.update(round(event["total_price_home"], 2) for event in events
-                if event.get("total_price_home") is not None and event.get("currency") not in (None, currency.home()))
+    used = Counter(
+        round(event["total_price"], 2)
+        for event in events
+        if event["total_price"] is not None
+    )
+    used.update(
+        round(event["total_price_home"], 2)
+        for event in events
+        if event.get("total_price_home") is not None
+        and event.get("currency") not in (None, currency.home())
+    )
     shared = shared_totals(events, text)
     entries = []
     for event in events:
         missed = []
-        store, store_is_new = _grounded_store(event["store"], text, stores_read, stores, missed)
+        store, store_is_new = _grounded_store(
+            event["store"], text, stores_read, stores, missed
+        )
         price, paid_in, untracked = event["total_price"], None, None
         if price is not None and round(price, 2) in shared:
             price = None  # not "missed": the reply says once that the total covers several items
-        elif price is not None and not 0 < used[round(price, 2)] <= written[round(price, 2)]:
+        elif (
+            price is not None
+            and not 0 < used[round(price, 2)] <= written[round(price, 2)]
+        ):
             price = None
             missed.append("price")
         if price is not None:
@@ -420,8 +471,9 @@ def ground_free_text(events, text, stores=(), units=None, brands=()) -> list:
                 missed.append("price")
             elif not currency.is_tracked(paid_in):
                 price, paid_in, untracked = None, None, paid_in
-        price_home = _grounded_home_price(event.get("total_price_home"), price, paid_in, written, used, marks,
-                                          missed)
+        price_home = _grounded_home_price(
+            event.get("total_price_home"), price, paid_in, written, used, marks, missed
+        )
         quantity = None
         if event["quantity_text"]:
             if _quoted_from(event["quantity_text"], text):
@@ -433,34 +485,39 @@ def ground_free_text(events, text, stores=(), units=None, brands=()) -> list:
             brand = None
         line = _event_line(event, text)
         brand = brand or _brand_on(line, brands)
-        kept = event["action"] in ("bought", "stock_count")   # what is at home: the rest has no pack to tell apart
+        kept = event["action"] in (
+            "bought",
+            "stock_count",
+        )  # what is at home: the rest has no pack to tell apart
         expiry = _grounded_expiry(event, text, line, missed) if kept else None
         description = _grounded_description(event, text, line, brand) if kept else None
         if event["action"] == "price_check" and price is None:
             continue  # a price check without a price has nothing to add to the price book
         if event["action"] == "used" and quantity is None:
             continue  # nothing to take off the stock
-        entries.append({
-            "action": event["action"],
-            "item_id": event["item_id"],
-            "phrase": event["item_name"],
-            "base_unit": event["base_unit"],
-            "quantity": quantity,
-            "total_price": price,
-            "currency": paid_in,
-            "total_price_home": price_home,
-            "untracked_currency": untracked,
-            "store": store,
-            "store_is_new": store_is_new,
-            "on": on,
-            "expiry": expiry,
-            "description": description,
-            "brand": brand,
-            "adds": event.get("adds", False),
-            "missed": tuple(missed),
-            "raw": text,
-            "free_text": True,
-        })
+        entries.append(
+            {
+                "action": event["action"],
+                "item_id": event["item_id"],
+                "phrase": event["item_name"],
+                "base_unit": event["base_unit"],
+                "quantity": quantity,
+                "total_price": price,
+                "currency": paid_in,
+                "total_price_home": price_home,
+                "untracked_currency": untracked,
+                "store": store,
+                "store_is_new": store_is_new,
+                "on": on,
+                "expiry": expiry,
+                "description": description,
+                "brand": brand,
+                "adds": event.get("adds", False),
+                "missed": tuple(missed),
+                "raw": text,
+                "free_text": True,
+            }
+        )
     return entries
 
 
@@ -481,7 +538,7 @@ def _written_currency(amount, named, marks):
         return home
     marked = found - {None}
     if len(marked) == 1 and None not in found:
-        return marked.pop()   # "RM18" that the model called SGD: the marker is right
+        return marked.pop()  # "RM18" that the model called SGD: the marker is right
     return None
 
 
@@ -514,8 +571,10 @@ def shared_totals(events, text) -> list:
     totals = []
     for line in text.lower().splitlines():
         for word in _TOTAL_WORDS.finditer(line):
-            after = _nearest_number(_TOTAL_TOKEN.findall(line[word.end():]))
-            before = _nearest_number(reversed(_TOTAL_TOKEN.findall(line[:word.start()])))
+            after = _nearest_number(_TOTAL_TOKEN.findall(line[word.end() :]))
+            before = _nearest_number(
+                reversed(_TOTAL_TOKEN.findall(line[: word.start()]))
+            )
             # "eggs $5, total $17": the word goes with one number. That is the one in its own
             # clause, then the nearest, then the one written as a price, then the one after it.
             numbers = [found for found in (after, before) if found]
@@ -544,7 +603,12 @@ def _nearest_number(tokens):
 
 # What the model copied for an event, and how much each tells one line of a stocktake from another.
 # The expiry tells the most: lines often share a quantity and a brand, seldom a date.
-_LINE_CLUES = (("expiry_text", 2), ("quantity_text", 1), ("brand", 1), ("description", 1))
+_LINE_CLUES = (
+    ("expiry_text", 2),
+    ("quantity_text", 1),
+    ("brand", 1),
+    ("description", 1),
+)
 
 
 def _event_line(event, text):
@@ -558,8 +622,14 @@ def _event_line(event, text):
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) == 1:
         return lines[0]
-    scores = [sum(weight for key, weight in _LINE_CLUES if event.get(key) and _quoted_from(event[key], line))
-              for line in lines]
+    scores = [
+        sum(
+            weight
+            for key, weight in _LINE_CLUES
+            if event.get(key) and _quoted_from(event[key], line)
+        )
+        for line in lines
+    ]
     best = max(scores, default=0)
     return lines[scores.index(best)] if best and scores.count(best) == 1 else None
 
@@ -615,7 +685,9 @@ def _grounded_store(named, text, stores_read, stores, missed):
     """The store for an event: (name, whether it is new). named is what the model returned."""
     distinct = list(dict.fromkeys(stores_read))
     if len(distinct) == 1:
-        return distinct[0]  # code read exactly one store in the message, so that is the one
+        return distinct[
+            0
+        ]  # code read exactly one store in the message, so that is the one
     if not named:
         return None, False
     names = structured.store_names(stores)
@@ -629,7 +701,9 @@ def _grounded_store(named, text, stores_read, stores, missed):
         written = _phrases(text)
         if structured.squash(named) in written:
             return known or structured.title_store(named), False
-        if known and any(spelling in written for spelling, name in names.items() if name == known):
+        if known and any(
+            spelling in written for spelling, name in names.items() if name == known
+        ):
             return known, False
     missed.append("store")
     return None, False
@@ -638,7 +712,11 @@ def _grounded_store(named, text, stores_read, stores, missed):
 def _phrases(text) -> set:
     """Every run of one to three words in the text, squashed, for finding a store name written in it."""
     words = re.sub(r"[\W_]+", " ", text.lower()).split()
-    return {"".join(words[start:start + length]) for length in (1, 2, 3) for start in range(len(words))}
+    return {
+        "".join(words[start : start + length])
+        for length in (1, 2, 3)
+        for start in range(len(words))
+    }
 
 
 def _squeeze(text) -> str:
@@ -684,7 +762,10 @@ def _normalise_event(raw, known_ids):
         "brand": _text(raw.get("brand")),
         "adds": action == "stock_count" and raw.get("adds_to_count") is True,
         "expiry_text": _text(raw.get("expiry_text")),
-        "description": (_text(raw.get("description")) or "")[:MAX_DESCRIPTION_LENGTH].strip() or None,
+        "description": (_text(raw.get("description")) or "")[
+            :MAX_DESCRIPTION_LENGTH
+        ].strip()
+        or None,
     }
 
 

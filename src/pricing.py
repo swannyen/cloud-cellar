@@ -5,6 +5,7 @@ price is only ever judged against earlier prices in its own currency; a foreign
 one with a base-currency value is also set against the best base-currency price
 (PLAN.md §8.5). The stock-up suggestion needs the usage rate, so it comes with Phase 3b.
 """
+
 import statistics
 from datetime import datetime, timedelta, timezone
 
@@ -12,11 +13,14 @@ import config
 import currency
 
 SGT = timezone(timedelta(hours=8))  # Singapore has no daylight saving
-PRICED_ACTIONS = ("bought", "price_check")  # paid and seen; a price on any other entry says nothing
+PRICED_ACTIONS = (
+    "bought",
+    "price_check",
+)  # paid and seen; a price on any other entry says nothing
 HISTORY_DAYS = 365
-NEAR_BEST = 1.03           # this close to the best price still counts as the best
-ABOVE_USUAL = 1.15         # this far over the median is above usual
-MIN_POINTS_FOR_GOOD = 4    # a quartile of fewer prices says little
+NEAR_BEST = 1.03  # this close to the best price still counts as the best
+ABOVE_USUAL = 1.15  # this far over the median is above usual
+MIN_POINTS_FOR_GOOD = 4  # a quartile of fewer prices says little
 
 FIRST, BEST, GOOD, ABOVE, TYPICAL = "first", "best", "good", "above", "typical"
 
@@ -86,20 +90,30 @@ def currencies(events) -> list:
 
 def home_comparison(record, events, now):
     """For a foreign price with a base-currency value: {"unit_price_home", "best"}, best being the
-    best earlier base-currency point (None if there are none). None for any other price."""
-    if event_currency(record) == config.home_currency() or record.get("unit_price_home") is None:
+    best earlier base-currency point (None if there are none). None for any other price.
+    """
+    if (
+        event_currency(record) == config.home_currency()
+        or record.get("unit_price_home") is None
+    ):
         return None
     points = price_points(events, now)
-    return {"unit_price_home": record["unit_price_home"], "best": best_point(points) if points else None}
+    return {
+        "unit_price_home": record["unit_price_home"],
+        "best": best_point(points) if points else None,
+    }
 
 
 def cheapest_anywhere(events, now):
     """The cheapest price in any currency over the last year, by its base-currency value, as
-    {"unit_price", "currency", "unit_price_home", "day", "store"}. None if no price has one."""
+    {"unit_price", "currency", "unit_price_home", "day", "store"}. None if no price has one.
+    """
     best = None
     for code in currencies(events):
         for point in price_points(events, now, code):
-            if point["unit_price_home"] is not None and (best is None or point["unit_price_home"] <= best["unit_price_home"]):
+            if point["unit_price_home"] is not None and (
+                best is None or point["unit_price_home"] <= best["unit_price_home"]
+            ):
                 best = {**point, "currency": code}
     return best
 
@@ -122,7 +136,10 @@ def verdict(price, points) -> dict:
     usual = usual_price(points)
     if price <= best["unit_price"] * NEAR_BEST:
         kind = BEST
-    elif len(points) >= MIN_POINTS_FOR_GOOD and price <= statistics.quantiles(prices, n=4, method="inclusive")[0]:
+    elif (
+        len(points) >= MIN_POINTS_FOR_GOOD
+        and price <= statistics.quantiles(prices, n=4, method="inclusive")[0]
+    ):
         kind = GOOD
     elif price >= usual * ABOVE_USUAL:
         kind = ABOVE

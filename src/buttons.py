@@ -4,6 +4,7 @@ A guessed match is recorded straight away and shown with two buttons:
 "m:same:<update_id>:<line>" keeps it and saves the phrase as an alias, and
 "m:new:<update_id>:<line>" moves the entry to a new item made from the phrase.
 """
+
 import logging
 
 import apply
@@ -32,7 +33,11 @@ def _confirm_match(choice, update_id, line) -> str:
     store.delete_pending(update_id, line)
     if choice == "same":
         item = apply.confirm_same(pending)
-        return replies.alias_toast(pending["phrase"], item) if item else replies.ENTRY_WAS_UNDONE
+        return (
+            replies.alias_toast(pending["phrase"], item)
+            if item
+            else replies.ENTRY_WAS_UNDONE
+        )
     item = apply.split_into_new_item(pending)
     return replies.new_item_toast(item) if item else replies.ENTRY_WAS_UNDONE
 
@@ -41,6 +46,10 @@ def _remove_buttons(callback, chat_id, suffix):
     """Drop the row that was tapped; rows for other entries in the same reply stay."""
     message = callback.get("message") or {}
     rows = (message.get("reply_markup") or {}).get("inline_keyboard") or []
-    kept = [row for row in rows if not any(button.get("callback_data", "").endswith(suffix) for button in row)]
+    kept = [
+        row
+        for row in rows
+        if not any(button.get("callback_data", "").endswith(suffix) for button in row)
+    ]
     if "message_id" in message and len(kept) != len(rows):
         telegram_api.edit_buttons(chat_id, message["message_id"], kept)

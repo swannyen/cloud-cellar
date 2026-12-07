@@ -3,6 +3,7 @@
 Callers work with plain dicts holding ints, floats and strings. The DynamoDB
 details (Decimal numbers, pk/sk keys, dropping empty attributes) stay in here.
 """
+
 import time
 from decimal import Decimal
 
@@ -35,6 +36,7 @@ def _get_table():
 
 # --- Dedupe markers ---------------------------------------------------------
 
+
 def first_delivery(update_id) -> bool:
     """Record the update ID. False means it was already recorded (a Telegram retry)."""
     marker = {"ttl": int(time.time()) + DEDUPE_TTL_SECONDS}
@@ -42,6 +44,7 @@ def first_delivery(update_id) -> bool:
 
 
 # --- Items ------------------------------------------------------------------
+
 
 def list_items() -> list:
     return [_as_item(record) for record in _query(ITEM_PK)]
@@ -66,6 +69,7 @@ def delete_item(item_id):
 
 
 # --- Events -----------------------------------------------------------------
+
 
 def event_pk(item_id) -> str:
     return f"EVT#{item_id}"
@@ -96,6 +100,7 @@ def delete_event(pk, sk):
 
 # --- Each user's recent events (for /undo) -------------------------------------
 
+
 def add_recent_event(user_id, sk, record):
     """Remember an event the user just logged. sk starts with when it was logged, so they sort in that order.
 
@@ -115,6 +120,7 @@ def delete_recent_event(user_id, sk):
 
 # --- Stores first used with "@" --------------------------------------------------
 
+
 def list_stores() -> list:
     return [{**record, "store_id": record["sk"]} for record in _query(STORE_PK)]
 
@@ -128,6 +134,7 @@ def delete_store(store_id):
 
 
 # --- Unit words taught with /unit ------------------------------------------------
+
 
 def list_units() -> dict:
     """Taught unit words: {word: the built-in unit word it means}."""
@@ -143,6 +150,7 @@ def delete_unit(word):
 
 
 # --- Brands taught with /brand ----------------------------------------------------
+
 
 def list_brands() -> list:
     """The names of the taught brands, as they were typed."""
@@ -160,6 +168,7 @@ def delete_brand(brand_id):
 # --- Exchange rates (PLAN.md §8.5) -------------------------------------------------
 # sk is the Singapore day rates were fetched for ("2026-11-13").
 
+
 def list_fx() -> list:
     """Every saved exchange-rate record, oldest day first, each with its "sk"."""
     return _query(FX_PK)
@@ -171,8 +180,13 @@ def save_fx(sk, record):
 
 # --- Guessed matches waiting for a button tap -------------------------------------
 
+
 def put_pending(update_id, line, record):
-    _put(_pending_pk(update_id, line), "-", {**record, "ttl": int(time.time()) + PENDING_TTL_SECONDS})
+    _put(
+        _pending_pk(update_id, line),
+        "-",
+        {**record, "ttl": int(time.time()) + PENDING_TTL_SECONDS},
+    )
 
 
 def get_pending(update_id, line):
@@ -189,6 +203,7 @@ def _pending_pk(update_id, line) -> str:
 
 # --- Monthly usage counters (for /stats) ----------------------------------------
 
+
 def add_stats(month, counts):
     """Add to the month's counters. month is "yyyy-mm"; counts maps STAT_NAMES to amounts.
 
@@ -201,7 +216,9 @@ def add_stats(month, counts):
         Key={"pk": STATS_PK, "sk": month},
         UpdateExpression="ADD " + ", ".join(f"#n{i} :v{i}" for i in range(len(counts))),
         ExpressionAttributeNames={f"#n{i}": name for i, name in enumerate(counts)},
-        ExpressionAttributeValues={f":v{i}": amount for i, amount in enumerate(counts.values())},
+        ExpressionAttributeValues={
+            f":v{i}": amount for i, amount in enumerate(counts.values())
+        },
     )
 
 
@@ -213,6 +230,7 @@ def get_stats(month) -> dict:
 
 # --- Table access -------------------------------------------------------------
 
+
 def _put(pk, sk, attributes, only_if_new=False) -> bool:
     kwargs = {"Item": _to_db({**attributes, "pk": pk, "sk": sk})}
     if only_if_new:
@@ -220,7 +238,10 @@ def _put(pk, sk, attributes, only_if_new=False) -> bool:
     try:
         _get_table().put_item(**kwargs)
     except ClientError as err:
-        if only_if_new and err.response["Error"]["Code"] == "ConditionalCheckFailedException":
+        if (
+            only_if_new
+            and err.response["Error"]["Code"] == "ConditionalCheckFailedException"
+        ):
             return False
         raise
     return True
@@ -228,7 +249,9 @@ def _put(pk, sk, attributes, only_if_new=False) -> bool:
 
 # Reads are strongly consistent: an event is replayed right after it is written.
 def _get(pk, sk):
-    record = _get_table().get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=True).get("Item")
+    record = (
+        _get_table().get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=True).get("Item")
+    )
     return _from_db(record) if record else None
 
 

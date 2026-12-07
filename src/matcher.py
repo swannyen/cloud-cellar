@@ -1,4 +1,5 @@
 """Match an item phrase to a tracked item without AI (PLAN.md §5.2). Pure: no I/O."""
+
 import re
 from difflib import SequenceMatcher
 
@@ -47,7 +48,10 @@ def match_phrase(phrase, items, brands=()):
 def known_brands(items, brands=()) -> list:
     """The brands taught with /brand, then those recorded on the items' entries, each once."""
     known = {}
-    for brand in [*brands, *(brand for item in items for brand in item.get("brands", []))]:
+    for brand in [
+        *brands,
+        *(brand for item in items for brand in item.get("brands", [])),
+    ]:
         known.setdefault(plain(brand), brand)
     return [brand for key, brand in known.items() if key]
 
@@ -98,7 +102,9 @@ def names(item) -> set:
 def mentions(text, items) -> bool:
     """Whether a sentence names any tracked item, as whole words ("the rice finish already")."""
     sentence = f" {_each_word(text)} "
-    return any(f" {_each_word(name)} " in sentence for item in items for name in names(item))
+    return any(
+        f" {_each_word(name)} " in sentence for item in items for name in names(item)
+    )
 
 
 def _each_word(text) -> str:
@@ -115,15 +121,22 @@ def _exact(wanted, candidates):
 
 def _fuzzy(wanted, candidates):
     scores = sorted(
-        (max(((_ratio(wanted, name), name) for name in known), default=(0, "")) + (item_id,)
-         for item_id, known in candidates),
+        (
+            max(((_ratio(wanted, name), name) for name in known), default=(0, ""))
+            + (item_id,)
+            for item_id, known in candidates
+        ),
         reverse=True,
     )
     if not scores:
         return None
     best, name, item_id = scores[0]
     runner_up = scores[1][0] if len(scores) > 1 else 0
-    if best >= FUZZY_THRESHOLD and best - runner_up >= FUZZY_MARGIN and _words_pair_up(wanted, name):
+    if (
+        best >= FUZZY_THRESHOLD
+        and best - runner_up >= FUZZY_MARGIN
+        and _words_pair_up(wanted, name)
+    ):
         return item_id, "fuzzy"
     return None
 

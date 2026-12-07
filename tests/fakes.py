@@ -1,4 +1,5 @@
 """Shared test helpers. Importing this module also puts src/ on sys.path."""
+
 import copy
 import sys
 from pathlib import Path
@@ -18,15 +19,17 @@ class FakeTable:
 
     def __init__(self):
         self.rows = {}
-        self.fail_with = None   # an error code to raise from every call
-        self.page_size = None   # set to exercise query pagination
+        self.fail_with = None  # an error code to raise from every call
+        self.page_size = None  # set to exercise query pagination
 
     def put_item(self, Item, ConditionExpression=None):
         self._maybe_fail("PutItem")
         _reject_floats(Item)
         key = (Item["pk"], Item["sk"])
         if ConditionExpression is not None:
-            assert ConditionExpression == "attribute_not_exists(pk)", ConditionExpression
+            assert (
+                ConditionExpression == "attribute_not_exists(pk)"
+            ), ConditionExpression
             if key in self.rows:
                 raise _client_error("ConditionalCheckFailedException", "PutItem")
         self.rows[key] = copy.deepcopy(Item)
@@ -42,24 +45,31 @@ class FakeTable:
         self.rows.pop((Key["pk"], Key["sk"]), None)
         return {}
 
-    def update_item(self, Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues):
+    def update_item(
+        self, Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues
+    ):
         """Only the form store.py uses: "ADD #n0 :v0, #n1 :v1"."""
         self._maybe_fail("UpdateItem")
         _reject_floats(ExpressionAttributeValues)
         assert UpdateExpression.startswith("ADD "), UpdateExpression
         row = self.rows.setdefault((Key["pk"], Key["sk"]), dict(Key))
-        for pair in UpdateExpression[len("ADD "):].split(", "):
+        for pair in UpdateExpression[len("ADD ") :].split(", "):
             name, value = pair.split()
             attribute = ExpressionAttributeNames[name]
             row[attribute] = row.get(attribute, 0) + ExpressionAttributeValues[value]
         return {}
 
-    def query(self, KeyConditionExpression, ConsistentRead=False, ExclusiveStartKey=None):
+    def query(
+        self, KeyConditionExpression, ConsistentRead=False, ExclusiveStartKey=None
+    ):
         self._maybe_fail("Query")
         expression = KeyConditionExpression.get_expression()
         key, value = expression["values"]
         assert expression["operator"] == "=" and key.name == "pk", expression
-        rows = sorted((row for (pk, _), row in self.rows.items() if pk == value), key=lambda r: r["sk"])
+        rows = sorted(
+            (row for (pk, _), row in self.rows.items() if pk == value),
+            key=lambda r: r["sk"],
+        )
         if ExclusiveStartKey:
             rows = [row for row in rows if row["sk"] > ExclusiveStartKey["sk"]]
         page = rows[: self.page_size] if self.page_size else rows

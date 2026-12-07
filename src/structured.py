@@ -5,6 +5,7 @@ store in any order, except that the store goes last. A date ("on 15/09/2026")
 can go anywhere. Numbers are never guessed at: a quantity says what it counts,
 or the caller asks (resolve_quantity). The same goes for dates (resolve_date).
 """
+
 import calendar
 import re
 from datetime import date, timedelta
@@ -20,9 +21,14 @@ UNREADABLE = "unreadable"
 # A symbol may touch the item ("+rice"). A word must stand alone ("buy rice", not "buyer").
 SYMBOLS = {"+": "bought", "-": "finished", "?": "price_check"}
 WORDS = {
-    "bought": "bought", "buy": "bought", "add": "bought",
-    "done": "finished", "finished": "finished", "out": "finished",
-    "low": "opened_last", "last": "opened_last",
+    "bought": "bought",
+    "buy": "bought",
+    "add": "bought",
+    "done": "finished",
+    "finished": "finished",
+    "out": "finished",
+    "low": "opened_last",
+    "last": "opened_last",
     "have": "stock_count",
     "price": "price_check",
 }
@@ -32,17 +38,29 @@ BOUGHT_WITH_PRICE = "bought_with_price"
 # The same entries written as bot commands: "/add rice 5kg" is "+ rice 5kg", "/used rice" is
 # "- rice", and "/stocktake rice 2" is "have rice 2".
 # "/used" is always "used": with no amount, one pack (the user, 3 Nov 2026). Running out is "-", "finished" or "out".
-COMMANDS = {"/add": "bought", "/bought": BOUGHT_WITH_PRICE, "/used": "used", "/stocktake": "stock_count"}
+COMMANDS = {
+    "/add": "bought",
+    "/bought": BOUGHT_WITH_PRICE,
+    "/used": "used",
+    "/stocktake": "stock_count",
+}
 
 # This action takes no quantity or price: everything after the keyword is the item.
 NO_QUANTITY = ("opened_last",)
 
 PACK = "pack"  # what a pack word counts, as opposed to a base unit
-COUNT_UNITS = ("piece", "roll", "sheet")  # base units that are counted, not weighed or poured
+COUNT_UNITS = (
+    "piece",
+    "roll",
+    "sheet",
+)  # base units that are counted, not weighed or poured
 
 # Unit word -> (base unit, multiplier). A number directly before one is a quantity.
 UNIT_WORDS = {
-    **dict.fromkeys(("pc", "pcs", "pce", "piece", "pieces", "ea", "nos", "unit", "units"), ("piece", 1)),
+    **dict.fromkeys(
+        ("pc", "pcs", "pce", "piece", "pieces", "ea", "nos", "unit", "units"),
+        ("piece", 1),
+    ),
     **dict.fromkeys(("roll", "rolls", "rl"), ("roll", 1)),
     **dict.fromkeys(("sheet", "sheets", "sht"), ("sheet", 1)),
     **dict.fromkeys(("g", "gm", "gram", "grams"), ("g", 1)),
@@ -50,9 +68,33 @@ UNIT_WORDS = {
     "ml": ("ml", 1),
     **dict.fromkeys(("l", "ltr", "litre", "litres", "liter", "liters"), ("ml", 1000)),
     **dict.fromkeys(
-        ("pkt", "pkts", "pack", "packs", "packet", "packets", "box", "boxes", "bottle", "bottles", "btl",
-         "can", "cans", "tin", "tins", "bag", "bags", "tube", "tubes", "jar", "jars", "carton", "cartons",
-         "tub", "tubs"),
+        (
+            "pkt",
+            "pkts",
+            "pack",
+            "packs",
+            "packet",
+            "packets",
+            "box",
+            "boxes",
+            "bottle",
+            "bottles",
+            "btl",
+            "can",
+            "cans",
+            "tin",
+            "tins",
+            "bag",
+            "bags",
+            "tube",
+            "tubes",
+            "jar",
+            "jars",
+            "carton",
+            "cartons",
+            "tub",
+            "tubs",
+        ),
         (PACK, 1),
     ),
 }
@@ -61,14 +103,25 @@ UNIT_WORDS = {
 # punctuation in a spelling don't matter ("jb watsons" also covers "JBWatsons").
 # Stores first used with "@" are saved as STORE records and passed in as `stores`.
 STORE_ALIASES = {
-    "ntuc": "FairPrice", "fairprice": "FairPrice", "fp": "FairPrice", "ntucfairprice": "FairPrice",
-    "ss": "Sheng Siong", "shengsiong": "Sheng Siong",
-    "cs": "Cold Storage", "coldstorage": "Cold Storage",
-    "tb": "Taobao", "taobao": "Taobao", "淘宝": "Taobao",
-    "jd": "JD", "京东": "JD", "jd.com": "JD",
-    "lazada": "Lazada", "lzd": "Lazada",
-    "sp": "Shopee", "shopee": "Shopee",
-    "jb": "JB"
+    "ntuc": "FairPrice",
+    "fairprice": "FairPrice",
+    "fp": "FairPrice",
+    "ntucfairprice": "FairPrice",
+    "ss": "Sheng Siong",
+    "shengsiong": "Sheng Siong",
+    "cs": "Cold Storage",
+    "coldstorage": "Cold Storage",
+    "tb": "Taobao",
+    "taobao": "Taobao",
+    "淘宝": "Taobao",
+    "jd": "JD",
+    "京东": "JD",
+    "jd.com": "JD",
+    "lazada": "Lazada",
+    "lzd": "Lazada",
+    "sp": "Shopee",
+    "shopee": "Shopee",
+    "jb": "JB",
 }
 STORE_WORDS = ("from", "at")  # "from taobao", "at ntuc": only before a known store
 
@@ -88,24 +141,35 @@ UNTRACKED_CURRENCY = "untracked_currency"
 # What parse_line returns for an expiry word with no date it can read after it, and
 # what resolve_expiry returns for a date that doesn't exist.
 BAD_EXPIRY = "bad_expiry"
-EXPIRED_WINDOW_DAYS = 14   # a date with no year that fell this recently is taken as past, not as next year
+EXPIRED_WINDOW_DAYS = (
+    14  # a date with no year that fell this recently is taken as past, not as next year
+)
 
 _NUMBER = r"\d+(?:\.\d+)?"
 _TIMES = re.compile(r"(\d)\s*[x×*]\s*(?=\d)", re.IGNORECASE)  # "2 x 10", "2×10", "2*10"
-_SIZE_TIMES = re.compile(rf"({_NUMBER}[^\W\d_]+)\s*[x×*]\s*(\d+)(?![\w.])", re.IGNORECASE)  # "500ml x2"
+_SIZE_TIMES = re.compile(
+    rf"({_NUMBER}[^\W\d_]+)\s*[x×*]\s*(\d+)(?![\w.])", re.IGNORECASE
+)  # "500ml x2"
 _PACKS_SIZE = re.compile(rf"({_NUMBER})x({_NUMBER})([^\W\d_]+)?", re.IGNORECASE)
 _NUMBER_WORD = re.compile(rf"({_NUMBER})([^\W\d_]+)")
 _BARE = re.compile(_NUMBER)
 _TWO_DECIMALS = re.compile(r"\d+\.\d\d")
 _READABLE = re.compile(r"[^\W_]")  # a letter or a digit
 _LETTER = re.compile(r"[^\W\d_]")
-_EACH = ("each", "per", "ea")      # "2 packs ... 10 rolls each", in free text
-_MONTHS = ("jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|"
-           "sep|sept|september|oct|october|nov|november|dec|december")
+_EACH = ("each", "per", "ea")  # "2 packs ... 10 rolls each", in free text
+_MONTHS = (
+    "jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|"
+    "sep|sept|september|oct|october|nov|november|dec|december"
+)
 # The one date format: "on" and day/month, with the year if wanted. "on sale" stays an item word.
-_ON_DATE = re.compile(r"(?<!\S)on\s+(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?=[,;.]?(?:\s|$))", re.IGNORECASE)
+_ON_DATE = re.compile(
+    r"(?<!\S)on\s+(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?=[,;.]?(?:\s|$))",
+    re.IGNORECASE,
+)
 # What a date looks like when it isn't in the format. Better to ask than to log it as today.
-_STORE_LIKE_A_DATE = re.compile(r"\d{1,2}/\d{1,2}")  # "@7/11" is a shop. "@ntuc 15/9" is a shop and a date.
+_STORE_LIKE_A_DATE = re.compile(
+    r"\d{1,2}/\d{1,2}"
+)  # "@7/11" is a shop. "@ntuc 15/9" is a shop and a date.
 # An expiry (PLAN.md §8.6): a word, then the date. Read before anything else, so that
 # "exp 31/12" isn't a date in the wrong format and "expires on 31/12/2026" isn't the day it was bought.
 _EXPIRY_WORD = re.compile(
@@ -118,29 +182,53 @@ _END = r"(?![\w/-])"
 # A bracket with a number in it is more likely a price ("(U.P. $6.40)"), so it isn't one.
 _DESCRIPTION = re.compile(r"\(([^()\d]{1,40})\)")
 _EXPIRY_FORMS = [
-    ("ymd", re.compile(rf"(\d{{4}})-(\d{{1,2}})-(\d{{1,2}}){_END}")),                      # 2026-12-31
-    ("dmy", re.compile(rf"(\d{{1,2}})/(\d{{1,2}})/(\d{{4}}|\d{{2}}){_END}")),              # 31/12/2026, 31/12/26
-    ("my", re.compile(rf"(\d{{1,2}})/(\d{{4}}){_END}")),                                   # 01/2028
-    ("ab", re.compile(rf"(\d{{1,2}})/(\d{{1,2}}){_END}")),                                 # 31/12, or 12/27 for Dec 2027
-    ("d_mon", re.compile(rf"(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTHS})\.?(?:,?\s+(\d{{4}}))?{_END}",
-                         re.IGNORECASE)),                                                  # 31 dec, 31 dec 2027
-    ("mon_y", re.compile(rf"({_MONTHS})\.?[\s/-]*(\d{{4}}){_END}", re.IGNORECASE)),       # Jan 2028, jan-2028
-    ("mon", re.compile(rf"({_MONTHS})\.?{_END}", re.IGNORECASE)),                           # dec
-    ("in", re.compile(rf"(\d{{1,3}})\s*(d|days?|w|wks?|weeks?|m|mths?|months?){_END}", re.IGNORECASE)),  # 5d, 2w, 3m
+    ("ymd", re.compile(rf"(\d{{4}})-(\d{{1,2}})-(\d{{1,2}}){_END}")),  # 2026-12-31
+    (
+        "dmy",
+        re.compile(rf"(\d{{1,2}})/(\d{{1,2}})/(\d{{4}}|\d{{2}}){_END}"),
+    ),  # 31/12/2026, 31/12/26
+    ("my", re.compile(rf"(\d{{1,2}})/(\d{{4}}){_END}")),  # 01/2028
+    (
+        "ab",
+        re.compile(rf"(\d{{1,2}})/(\d{{1,2}}){_END}"),
+    ),  # 31/12, or 12/27 for Dec 2027
+    (
+        "d_mon",
+        re.compile(
+            rf"(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTHS})\.?(?:,?\s+(\d{{4}}))?{_END}",
+            re.IGNORECASE,
+        ),
+    ),  # 31 dec, 31 dec 2027
+    (
+        "mon_y",
+        re.compile(rf"({_MONTHS})\.?[\s/-]*(\d{{4}}){_END}", re.IGNORECASE),
+    ),  # Jan 2028, jan-2028
+    ("mon", re.compile(rf"({_MONTHS})\.?{_END}", re.IGNORECASE)),  # dec
+    (
+        "in",
+        re.compile(
+            rf"(\d{{1,3}})\s*(d|days?|w|wks?|weeks?|m|mths?|months?){_END}",
+            re.IGNORECASE,
+        ),
+    ),  # 5d, 2w, 3m
 ]
 _DATE_LIKE = re.compile(
-    r"(?<![\w/.-])\d{1,2}/\d{1,2}(?:/\d+)?(?![\w/])"          # 15/9, or a year that can't be right
-    r"|(?<![\w/.-])\d{1,2}[-.]\d{1,2}[-.]\d{2,4}(?![\w-])"     # 15-09-2026, 15.09.26
-    r"|(?<![\w/.-])\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?![\w-])"     # 2026-09-15
-    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\b"           # 15 sep, 15th september
-    rf"|\b(?:{_MONTHS})\s+\d{{1,2}}\b",                          # sep 15
+    r"(?<![\w/.-])\d{1,2}/\d{1,2}(?:/\d+)?(?![\w/])"  # 15/9, or a year that can't be right
+    r"|(?<![\w/.-])\d{1,2}[-.]\d{1,2}[-.]\d{2,4}(?![\w-])"  # 15-09-2026, 15.09.26
+    r"|(?<![\w/.-])\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?![\w-])"  # 2026-09-15
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\b"  # 15 sep, 15th september
+    rf"|\b(?:{_MONTHS})\s+\d{{1,2}}\b",  # sep 15
     re.IGNORECASE,
 )
 
 
 def parse(text, stores=(), units=None) -> list:
     """Return (line, result) for each non-blank line of a message. See parse_line for result."""
-    return [(line.strip(), parse_line(line, stores, units)) for line in text.splitlines() if line.strip()]
+    return [
+        (line.strip(), parse_line(line, stores, units))
+        for line in text.splitlines()
+        if line.strip()
+    ]
 
 
 def parse_line(line, stores=(), units=None):
@@ -164,7 +252,9 @@ def parse_line(line, stores=(), units=None):
     # A keyword with nothing after it ("done", "??") is ordinary chat, not an attempt.
     if action is None or not _READABLE.search(rest):
         return None
-    rest = currency.join_markers(rest)   # "RM 18", "25.80 yuan": one word each, so a store after them is seen
+    rest = currency.join_markers(
+        rest
+    )  # "RM 18", "25.80 yuan": one word each, so a store after them is seen
     rest, expiry = split_expiry(rest)
     if expiry == BAD_EXPIRY:
         return BAD_EXPIRY
@@ -193,12 +283,18 @@ def parse_line(line, stores=(), units=None):
         return UNREADABLE
     if action == "used":
         # "/used hand wash" is one bottle used, not the end of it: apply.py works out which bottle.
-        return _entry("used", phrase, raw, quantity, explicit=explicit, on=on, expiry=expiry)
+        return _entry(
+            "used", phrase, raw, quantity, explicit=explicit, on=on, expiry=expiry
+        )
     if action == "finished":
         # "- rice" has run out. "- rice 2" is two packs used, with the rest still there.
         if quantity is None:
-            return _entry("finished", phrase, raw, explicit=explicit, on=on, expiry=expiry)
-        return _entry("used", phrase, raw, quantity, explicit=explicit, on=on, expiry=expiry)
+            return _entry(
+                "finished", phrase, raw, explicit=explicit, on=on, expiry=expiry
+            )
+        return _entry(
+            "used", phrase, raw, quantity, explicit=explicit, on=on, expiry=expiry
+        )
     # A price check needs both, or there is no unit price to compare.
     if action == "price_check" and (price is None or quantity is None):
         return UNREADABLE
@@ -206,7 +302,9 @@ def parse_line(line, stores=(), units=None):
         if price is None:
             return NO_PRICE
         action = "bought"
-    entry = _entry(action, phrase, raw, quantity, price, store, store_is_new, explicit, on, expiry)
+    entry = _entry(
+        action, phrase, raw, quantity, price, store, store_is_new, explicit, on, expiry
+    )
     if description:
         entry["description"] = description
     return entry
@@ -271,7 +369,11 @@ def resolve_quantity(quantity, base_unit, pack_size):
         # counted singly, so there a number on its own can only be packs.
         if quantity.get("bare") and base_unit in COUNT_UNITS:
             return UNCLEAR_COUNT
-        return {"qty": _number(quantity["packs"] * pack_size), "packs": quantity["packs"], "units_per_pack": None}
+        return {
+            "qty": _number(quantity["packs"] * pack_size),
+            "packs": quantity["packs"],
+            "units_per_pack": None,
+        }
     if not unit_fits(quantity["unit"], base_unit):
         return WRONG_UNIT
     if kind == "amount":
@@ -294,7 +396,11 @@ def split_date(text):
     written = set(_ON_DATE.findall(text))
     rest = " ".join(_ON_DATE.sub(" ", text).split())
     typed_store = rest.partition("@")[2].strip()
-    without_store = rest if not _STORE_LIKE_A_DATE.fullmatch(typed_store) else rest.partition("@")[0]
+    without_store = (
+        rest
+        if not _STORE_LIKE_A_DATE.fullmatch(typed_store)
+        else rest.partition("@")[0]
+    )
     if len(written) > 1 or _DATE_LIKE.search(without_store):
         return rest, BAD_DATE
     if not written:
@@ -323,7 +429,7 @@ def split_expiry(text):
         if expiry is None:
             return " ".join(text.split()), BAD_EXPIRY
         found.append(expiry)
-        rest += text[start:word.start()] + " "
+        rest += text[start : word.start()] + " "
         start = word.end() + len(expiry["written"])
     rest = " ".join((rest + text[start:]).split())
     if len({expiry["written"].lower() for expiry in found}) > 1:
@@ -344,8 +450,10 @@ def read_expiry(text):
 
 def strip_expiries(text) -> str:
     """The text without any expiry in it, line by line: what is left to look for a date in."""
-    return "\n".join(split_expiry(line)[0] if split_expiry(line)[1] != BAD_EXPIRY else line
-                     for line in text.splitlines())
+    return "\n".join(
+        split_expiry(line)[0] if split_expiry(line)[1] != BAD_EXPIRY else line
+        for line in text.splitlines()
+    )
 
 
 def resolve_expiry(expiry, today):
@@ -368,7 +476,7 @@ def resolve_expiry(expiry, today):
         if kind == "ab":
             first, second = values
             if second > 12:
-                return date(_full_year(second), first, 1)   # 12/27: December 2027
+                return date(_full_year(second), first, 1)  # 12/27: December 2027
             return _coming(today, second, first)
         if kind == "d_mon":
             day, month, year = values
@@ -376,13 +484,17 @@ def resolve_expiry(expiry, today):
         if kind == "mon_y":
             return date(values[1], values[0], 1)
         if kind == "mon":
-            recent = _month_end(today.year, values[0]) >= today - timedelta(days=EXPIRED_WINDOW_DAYS)
+            recent = _month_end(today.year, values[0]) >= today - timedelta(
+                days=EXPIRED_WINDOW_DAYS
+            )
             return date(today.year if recent else today.year + 1, values[0], 1)
         count, unit = values
         if unit == "m":
             month = today.month - 1 + count
             year, month = today.year + month // 12, month % 12 + 1
-            return date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
+            return date(
+                year, month, min(today.day, calendar.monthrange(year, month)[1])
+            )
         return today + timedelta(days=count * (7 if unit == "w" else 1))
     except ValueError:
         return BAD_EXPIRY
@@ -393,7 +505,11 @@ def _expiry_at(text, position, whole=False):
     for kind, form in _EXPIRY_FORMS:
         found = form.match(text, position)
         if found and (not whole or found.end() == len(text)):
-            return {"kind": kind, "values": _expiry_values(kind, found), "written": found[0]}
+            return {
+                "kind": kind,
+                "values": _expiry_values(kind, found),
+                "written": found[0],
+            }
     return None
 
 
@@ -413,7 +529,9 @@ def _split_description(text):
     found = _DESCRIPTION.search(text)
     if not found or not found[1].strip():
         return text, None
-    return " ".join((text[:found.start()] + " " + text[found.end():]).split()), " ".join(found[1].split())
+    return " ".join(
+        (text[: found.start()] + " " + text[found.end() :]).split()
+    ), " ".join(found[1].split())
 
 
 def _month_number(name) -> int:
@@ -447,7 +565,9 @@ def resolve_date(on, today):
         return BAD_DATE
     try:
         if on["year"] is not None:
-            day = date(on["year"] + (2000 if on["year"] < 100 else 0), on["month"], on["day"])
+            day = date(
+                on["year"] + (2000 if on["year"] < 100 else 0), on["month"], on["day"]
+            )
             return FUTURE_DATE if day > today else day
         day = date(today.year, on["month"], on["day"])
         return day if day <= today else date(today.year - 1, on["month"], on["day"])
@@ -499,8 +619,18 @@ def numbers_in(text) -> list:
     return [float(number) for number in re.findall(_NUMBER, text)]
 
 
-def _entry(action, phrase, raw, quantity=None, price=None, store=None, store_is_new=False, explicit=False,
-           on=None, expiry=None) -> dict:
+def _entry(
+    action,
+    phrase,
+    raw,
+    quantity=None,
+    price=None,
+    store=None,
+    store_is_new=False,
+    explicit=False,
+    on=None,
+    expiry=None,
+) -> dict:
     """price is what _price read: {"total_price", "currency", "total_price_home"}, or None."""
     return {
         "explicit": explicit,
@@ -528,7 +658,7 @@ def _keyword(line):
 
 
 def _command(word) -> str:
-    """"/Add@BotName" -> "/add"."""
+    """ "/Add@BotName" -> "/add"."""
     return word.split("@")[0].lower()
 
 
@@ -544,12 +674,18 @@ def _split_store(text, names):
     words = text.split()
     for index, word in enumerate(words[:-1]):
         # "+ bread at home" stays an item: only a known store counts here.
-        known = word.lower() in STORE_WORDS and names.get(squash(" ".join(words[index + 1:])))
+        known = word.lower() in STORE_WORDS and names.get(
+            squash(" ".join(words[index + 1 :]))
+        )
         if known:
             return " ".join(words[:index]), known, False
     # "… $21.85 taobao": a known store written last, straight after the price or quantity, is the store too.
     for size in (3, 2, 1):
-        known = len(words) > size and _is_amount(words[-size - 1]) and names.get(squash(" ".join(words[-size:])))
+        known = (
+            len(words) > size
+            and _is_amount(words[-size - 1])
+            and names.get(squash(" ".join(words[-size:])))
+        )
         if known:
             return " ".join(words[:-size]), known, False
     return text, None, False
@@ -573,35 +709,56 @@ def _read(text, units, loose=False):
     """
     text = currency.separate_prices(_TIMES.sub(r"\1x", _SIZE_TIMES.sub(r"\2x\1", text)))
     tokens = text.split()
-    prices, parts = [], []   # parts keeps quantities and words in order, to spot "2 packs of 10 rolls"
+    prices, parts = (
+        [],
+        [],
+    )  # parts keeps quantities and words in order, to spot "2 packs of 10 rolls"
     index = 0
     while index < len(tokens):
         token = tokens[index]
         core = token.strip(",;").rstrip(".")
-        following = unit_word(tokens[index + 1].strip(",;."), units) if index + 1 < len(tokens) else None
+        following = (
+            unit_word(tokens[index + 1].strip(",;."), units)
+            if index + 1 < len(tokens)
+            else None
+        )
         if money := currency.read_price(core):
             prices.append({"amount": _number(money[0]), "currency": money[1]})
         elif match := _PACKS_SIZE.fullmatch(core):
             unit = unit_word(match[3], units) if match[3] else None
             if match[3] is None and following and following[0] != PACK:
-                unit, index = following, index + 1   # "2x10 rolls"
+                unit, index = following, index + 1  # "2x10 rolls"
             if (match[3] and unit is None) or (unit and unit[0] == PACK):
                 return None
             base_unit, multiplier = unit or (None, 1)
-            parts.append(_packs_of(_number(match[1]), _number(float(match[2]) * multiplier), base_unit))
-        elif (match := _NUMBER_WORD.fullmatch(core.replace("-", ""))) and unit_word(match[2], units):
-            parts.append(_counted(match[1], unit_word(match[2], units)))      # "2pcs", "3kg", "2pkt", "10-roll"
+            parts.append(
+                _packs_of(
+                    _number(match[1]), _number(float(match[2]) * multiplier), base_unit
+                )
+            )
+        elif (match := _NUMBER_WORD.fullmatch(core.replace("-", ""))) and unit_word(
+            match[2], units
+        ):
+            parts.append(
+                _counted(match[1], unit_word(match[2], units))
+            )  # "2pcs", "3kg", "2pkt", "10-roll"
         elif _BARE.fullmatch(core) and following:
-            parts.append(_counted(core, following))                           # "5 pcs", "2 boxes"
+            parts.append(_counted(core, following))  # "5 pcs", "2 boxes"
             index += 1
         elif _TWO_DECIMALS.fullmatch(core):
-            prices.append({"amount": _number(core), "currency": currency.home()})   # "1.86"
+            prices.append(
+                {"amount": _number(core), "currency": currency.home()}
+            )  # "1.86"
         elif _BARE.fullmatch(core):
-            parts.append(_bare(core, marked=loose))                           # a bare "2"
-        elif core.lower() == "for" and index + 1 < len(tokens) and _is_price(tokens[index + 1]):
-            pass                                                              # "... for $1.96": not an item word
+            parts.append(_bare(core, marked=loose))  # a bare "2"
+        elif (
+            core.lower() == "for"
+            and index + 1 < len(tokens)
+            and _is_price(tokens[index + 1])
+        ):
+            pass  # "... for $1.96": not an item word
         elif currency.has_price(core) and not loose:
-            return None   # "(U.P. $6.40)", "$5.70each": a price that isn't a word of its own can't be told apart
+            return None  # "(U.P. $6.40)", "$5.70each": a price that isn't a word of its own can't be told apart
         else:
             parts.append(token)
         index += 1
@@ -609,11 +766,18 @@ def _read(text, units, loose=False):
     quantities = [part for part in parts if isinstance(part, dict)]
     # "2 packs of rice": the "of" after a quantity isn't an item word either.
     words = [
-        part for position, part in enumerate(parts)
+        part
+        for position, part in enumerate(parts)
         if isinstance(part, str)
-        and not (part.lower() == "of" and position and isinstance(parts[position - 1], dict))
+        and not (
+            part.lower() == "of" and position and isinstance(parts[position - 1], dict)
+        )
     ]
-    if len(quantities) > 1 or any(price["amount"] == 0 for price in prices) or (len(prices) > 2 and not loose):
+    if (
+        len(quantities) > 1
+        or any(price["amount"] == 0 for price in prices)
+        or (len(prices) > 2 and not loose)
+    ):
         return None
     for quantity in quantities:
         if 0 in (quantity.get("packs"), quantity.get("size"), quantity.get("amount")):
@@ -638,13 +802,20 @@ def _price(prices):
     if not prices:
         return None
     if len(prices) == 1:
-        return {"total_price": prices[0]["amount"], "currency": prices[0]["currency"], "total_price_home": None}
+        return {
+            "total_price": prices[0]["amount"],
+            "currency": prices[0]["currency"],
+            "total_price_home": None,
+        }
     home = currency.home()
     foreign = [price for price in prices if price["currency"] != home]
     based = [price for price in prices if price["currency"] == home]
     if len(prices) == 2 and len(foreign) == 1 and len(based) == 1:
-        return {"total_price": foreign[0]["amount"], "currency": foreign[0]["currency"],
-                "total_price_home": based[0]["amount"]}
+        return {
+            "total_price": foreign[0]["amount"],
+            "currency": foreign[0]["currency"],
+            "total_price_home": based[0]["amount"],
+        }
     return UNREADABLE
 
 
@@ -652,12 +823,17 @@ def _join_packs_of(parts, units, loose):
     """Turn "2 packs of 10 rolls" (a pack count, "of", an amount) into one packs x size quantity."""
     kinds = [part["kind"] if isinstance(part, dict) else None for part in parts]
     of_amount = [
-        index for index in range(len(parts) - 2)
+        index
+        for index in range(len(parts) - 2)
         if str(parts[index + 1]).lower() == "of" and kinds[index + 2] == "amount"
     ]
     for index in of_amount:
         if kinds[index] == "packs":
-            return parts[:index] + [_from_pair(parts[index], parts[index + 2])] + parts[index + 3:]
+            return (
+                parts[:index]
+                + [_from_pair(parts[index], parts[index + 2])]
+                + parts[index + 3 :]
+            )
     if not loose:
         return parts
     words = [part.lower().strip(",;.") for part in parts if isinstance(part, str)]
@@ -669,13 +845,17 @@ def _join_packs_of(parts, units, loose):
         # "2 packs ... 10 rolls each". Without "each" rolls or pieces could be the total ("2 packs 10 rolls"),
         # unless it is one pack. A weight or volume after the count is the size on the label, even with
         # the brand between: "4 bottles 400ml", "2 bottles vete 800ml".
-        label = amount["unit"] in ("g", "ml") and parts.index(amount) > parts.index(count)
+        label = amount["unit"] in ("g", "ml") and parts.index(amount) > parts.index(
+            count
+        )
         if count["packs"] == 1 or label or any(word in _EACH for word in words):
             return [_from_pair(count, amount)]
     for index in of_amount:
-        named_pack = isinstance(parts[index], str) and unit_word(parts[index], units) == (PACK, 1)
+        named_pack = isinstance(parts[index], str) and unit_word(
+            parts[index], units
+        ) == (PACK, 1)
         if named_pack and found == ["amount"]:
-            return [_from_pair({"packs": 1}, parts[index + 2])]               # "pack of 10 rolls"
+            return [_from_pair({"packs": 1}, parts[index + 2])]  # "pack of 10 rolls"
     return parts
 
 
@@ -698,7 +878,11 @@ def _counted(number, unit) -> dict:
     base_unit, multiplier = unit
     if base_unit == PACK:
         return {"kind": "packs", "packs": _number(number)}
-    return {"kind": "amount", "amount": _number(float(number) * multiplier), "unit": base_unit}
+    return {
+        "kind": "amount",
+        "amount": _number(float(number) * multiplier),
+        "unit": base_unit,
+    }
 
 
 def _number(value):

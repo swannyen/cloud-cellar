@@ -28,6 +28,7 @@ so a missed 1st or 15th is made up the next time the Mac is on.
 The table is found from the CloudFormation stack (STACK_NAME, default nuffnuffbot),
 unless TABLE_NAME is set.
 """
+
 import argparse
 import collections
 import csv
@@ -49,36 +50,47 @@ import store  # noqa: E402
 # which macOS doesn't let the scheduled job (launchd) read or write.
 DEFAULT_OUT = Path.home() / "cloud-cellar-backups"
 EVENT_PREFIX = "EVT#"
-EXPORT_NAME = re.compile(r"cellar-(\d{4}-\d{2}-\d{2})-\d{4}")   # the file name without .csv or .json
+EXPORT_NAME = re.compile(
+    r"cellar-(\d{4}-\d{2}-\d{2})-\d{4}"
+)  # the file name without .csv or .json
 
 # (column, where it comes from). Everything else an entry holds is in the JSON file.
 COLUMNS = (
-    ("item", None),             # the item's name
+    ("item", None),  # the item's name
     ("item_id", None),
-    ("when", "at"),             # when it happened, Singapore time
+    ("when", "at"),  # when it happened, Singapore time
     ("action", "action"),
-    ("quantity", "qty"),        # in the item's base unit
-    ("unit", None),             # the item's base unit
+    ("quantity", "qty"),  # in the item's base unit
+    ("unit", None),  # the item's base unit
     ("packs", "packs"),
     ("units_per_pack", "units_per_pack"),
     ("total_price", "total_price"),
     ("unit_price", "unit_price"),
-    ("currency", "currency"),   # empty on the first entries: read as SGD
-    ("home_currency", "home_currency"),        # the base currency it was logged under; empty before 13 Nov 2026: SGD
-    ("total_price_home", "total_price_home"),  # a foreign price in the base currency, as written or at the day's rate
+    ("currency", "currency"),  # empty on the first entries: read as SGD
+    (
+        "home_currency",
+        "home_currency",
+    ),  # the base currency it was logged under; empty before 13 Nov 2026: SGD
+    (
+        "total_price_home",
+        "total_price_home",
+    ),  # a foreign price in the base currency, as written or at the day's rate
     ("unit_price_home", "unit_price_home"),
-    ("fx_to_home", "fx_to_home"),              # base-currency units for 1 unit of the currency
+    ("fx_to_home", "fx_to_home"),  # base-currency units for 1 unit of the currency
     ("fx_date", "fx_date"),
-    ("fx_source", "fx_source"),                # written, manual or frankfurter
+    ("fx_source", "fx_source"),  # written, manual or frankfurter
     ("store", "store"),
     ("brand", "brand"),
     ("description", "description"),
     ("expires_on", "expires_on"),
-    ("adds", "adds"),           # "yes" on a count that added to what was there
+    ("adds", "adds"),  # "yes" on a count that added to what was there
     ("who", "user_name"),
-    ("logged_at", "logged_at"),  # when the message was sent, only on an entry dated in the past
+    (
+        "logged_at",
+        "logged_at",
+    ),  # when the message was sent, only on an entry dated in the past
     ("raw_text", "raw_text"),
-    ("sk", "sk"),               # the entry's key, to find it in the JSON file
+    ("sk", "sk"),  # the entry's key, to find it in the JSON file
 )
 TIMES = {"at", "logged_at"}
 
@@ -89,13 +101,24 @@ class ExportError(Exception):
 
 def entry_rows(records) -> list:
     """One CSV row (a dict keyed by column) per entry, oldest first."""
-    items = {record["sk"]: record for record in records if record["pk"] == store.ITEM_PK}
-    entries = sorted((record for record in records if record["pk"].startswith(EVENT_PREFIX)), key=_entry_order)
+    items = {
+        record["sk"]: record for record in records if record["pk"] == store.ITEM_PK
+    }
+    entries = sorted(
+        (record for record in records if record["pk"].startswith(EVENT_PREFIX)),
+        key=_entry_order,
+    )
     rows = []
     for entry in entries:
-        item_id = entry["pk"][len(EVENT_PREFIX):]
-        item = items.get(item_id, {})   # entries of an item whose record is gone still get a row
-        row = {"item": item.get("name", ""), "item_id": item_id, "unit": item.get("base_unit", "")}
+        item_id = entry["pk"][len(EVENT_PREFIX) :]
+        item = items.get(
+            item_id, {}
+        )  # entries of an item whose record is gone still get a row
+        row = {
+            "item": item.get("name", ""),
+            "item_id": item_id,
+            "unit": item.get("base_unit", ""),
+        }
         for column, attribute in COLUMNS:
             if attribute is not None:
                 row[column] = _cell(entry.get(attribute), attribute in TIMES)
@@ -106,7 +129,12 @@ def entry_rows(records) -> list:
 def _entry_order(entry):
     """By when it happened, then the lines of one message in the order they were written ("…#10" after "…#2")."""
     message, _, line = entry["sk"].rpartition("#")
-    return (entry.get("at") or "", entry["pk"], message, int(line) if line.isdigit() else 0)
+    return (
+        entry.get("at") or "",
+        entry["pk"],
+        message,
+        int(line) if line.isdigit() else 0,
+    )
 
 
 def _cell(value, is_time=False) -> str:
@@ -116,16 +144,22 @@ def _cell(value, is_time=False) -> str:
         return "yes" if value else "no"
     if is_time:
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(pricing.SGT).strftime("%Y-%m-%d %H:%M:%S")
+            return (
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+                .astimezone(pricing.SGT)
+                .strftime("%Y-%m-%d %H:%M:%S")
+            )
         except (AttributeError, ValueError):
-            return str(value)   # not a time after all: written as it is
+            return str(value)  # not a time after all: written as it is
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
     return str(value)
 
 
 def _json_default(value):
-    if isinstance(value, (set, frozenset)):   # a DynamoDB set; the bot writes lists, but keep one if it is there
+    if isinstance(
+        value, (set, frozenset)
+    ):  # a DynamoDB set; the bot writes lists, but keep one if it is there
         return sorted(value)
     raise TypeError(f"can't write {type(value).__name__} to JSON")
 
@@ -141,26 +175,38 @@ def export(records, out_dir, now, table_name="") -> dict:
     csv_path, json_path = out_dir / f"{stem}.csv", out_dir / f"{stem}.json"
     taken = [path.name for path in (csv_path, json_path) if path.exists()]
     if taken:
-        raise ExportError(f"{' and '.join(taken)} already in {out_dir}. Wait a minute, or choose another folder with --out.")
+        raise ExportError(
+            f"{' and '.join(taken)} already in {out_dir}. Wait a minute, or choose another folder with --out."
+        )
 
     rows = entry_rows(records)
     ordered = sorted(records, key=lambda record: (record["pk"], record["sk"]))
     out_dir.mkdir(parents=True, exist_ok=True)
     # Written under .partial names first, so a half-written file is never taken for a backup.
-    csv_partial, json_partial = (path.with_name(path.name + ".partial") for path in (csv_path, json_path))
+    csv_partial, json_partial = (
+        path.with_name(path.name + ".partial") for path in (csv_path, json_path)
+    )
     # utf-8-sig so that a spreadsheet reads the names and messages as UTF-8, not as Latin-1.
     with open(csv_partial, "w", newline="", encoding="utf-8-sig") as file:
         writer = csv.DictWriter(file, fieldnames=[column for column, _ in COLUMNS])
         writer.writeheader()
         writer.writerows(rows)
     with open(json_partial, "w", encoding="utf-8") as file:
-        json.dump({
-            "table": table_name,
-            "exported_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "home_currency": config.home_currency(),   # what an entry with no currency is in
-            "record_count": len(ordered),
-            "records": ordered,
-        }, file, ensure_ascii=False, indent=1, default=_json_default)
+        json.dump(
+            {
+                "table": table_name,
+                "exported_at": now.astimezone(timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "home_currency": config.home_currency(),  # what an entry with no currency is in
+                "record_count": len(ordered),
+                "records": ordered,
+            },
+            file,
+            ensure_ascii=False,
+            indent=1,
+            default=_json_default,
+        )
         file.write("\n")
 
     with open(csv_partial, newline="", encoding="utf-8-sig") as file:
@@ -170,13 +216,20 @@ def export(records, out_dir, now, table_name="") -> dict:
     complete = (rows_read, records_read) == (len(rows), len(records))
     if complete:
         csv_partial.rename(csv_path)
-        json_partial.rename(json_path)   # last, so a backup counts as made only once both files are there
+        json_partial.rename(
+            json_path
+        )  # last, so a backup counts as made only once both files are there
     return {
-        "csv": csv_path if complete else csv_partial, "json": json_path if complete else json_partial,
+        "csv": csv_path if complete else csv_partial,
+        "json": json_path if complete else json_partial,
         "complete": complete,
-        "entries": len(rows), "records": len(records),
-        "rows_read": rows_read, "records_read": records_read,
-        "kinds": collections.Counter(record["pk"].split("#", 1)[0] for record in records),
+        "entries": len(rows),
+        "records": len(records),
+        "rows_read": rows_read,
+        "records_read": records_read,
+        "kinds": collections.Counter(
+            record["pk"].split("#", 1)[0] for record in records
+        ),
     }
 
 
@@ -190,28 +243,44 @@ def latest_export(out_dir):
     out_dir = Path(out_dir).expanduser()
     if not out_dir.is_dir():
         return None
-    names = [path.stem for path in out_dir.glob("cellar-*.json")
-             if EXPORT_NAME.fullmatch(path.stem) and path.with_suffix(".csv").is_file()]
+    names = [
+        path.stem
+        for path in out_dir.glob("cellar-*.json")
+        if EXPORT_NAME.fullmatch(path.stem) and path.with_suffix(".csv").is_file()
+    ]
     return max(names, default=None)
 
 
 def export_due(out_dir, today) -> bool:
     """True when there is no complete export from the latest 1st or 15th or later."""
     latest = latest_export(out_dir)
-    return latest is None or date.fromisoformat(EXPORT_NAME.fullmatch(latest)[1]) < due_day(today)
+    return latest is None or date.fromisoformat(
+        EXPORT_NAME.fullmatch(latest)[1]
+    ) < due_day(today)
 
 
 def main() -> int:
-    args = argparse.ArgumentParser(description="Copy every entry to a CSV file and every record to a JSON file.")
-    args.add_argument("--out", default=str(DEFAULT_OUT), help=f"folder to write to (default: {DEFAULT_OUT})")
-    args.add_argument("--if-due", action="store_true",
-                      help="export only if there is no backup yet since the last 1st or 15th of the month (for the schedule)")
+    args = argparse.ArgumentParser(
+        description="Copy every entry to a CSV file and every record to a JSON file."
+    )
+    args.add_argument(
+        "--out",
+        default=str(DEFAULT_OUT),
+        help=f"folder to write to (default: {DEFAULT_OUT})",
+    )
+    args.add_argument(
+        "--if-due",
+        action="store_true",
+        help="export only if there is no backup yet since the last 1st or 15th of the month (for the schedule)",
+    )
     options = args.parse_args()
 
     if options.if_due:
         today = datetime.now(pricing.SGT).date()
         if not export_due(options.out, today):
-            print(f"Not due: {latest_export(options.out)} is a backup from {due_day(today):%-d %b %Y} or later.")
+            print(
+                f"Not due: {latest_export(options.out)} is a backup from {due_day(today):%-d %b %Y} or later."
+            )
             return 0
 
     live_table.use_live_table()
@@ -229,8 +298,11 @@ def main() -> int:
     print(f"Wrote {result['entries']} entries to {result['csv']}")
     print(f"Wrote {result['records']} records to {result['json']}")
     if not result["complete"]:
-        print(f"Read back {result['rows_read']} rows and {result['records_read']} records, which doesn't match the scan, "
-              "so the files keep their .partial names and don't count as a backup.", file=sys.stderr)
+        print(
+            f"Read back {result['rows_read']} rows and {result['records_read']} records, which doesn't match the scan, "
+            "so the files keep their .partial names and don't count as a backup.",
+            file=sys.stderr,
+        )
         return 1
     print("Read both files back: the counts match the scan.")
     return 0

@@ -1,4 +1,5 @@
 """Claude Messages API over urllib, returning schema-shaped JSON (PLAN.md §5.5)."""
+
 import json
 import time
 import urllib.error
@@ -8,7 +9,7 @@ import config
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
-TIMEOUT_SECONDS = 45          # for the whole call, including the one retry; the Lambda has 60
+TIMEOUT_SECONDS = 45  # for the whole call, including the one retry; the Lambda has 60
 # The default, for the free-text fallback: about 120 tokens a line, so room for a stocktake as long as
 # Telegram allows a message to be (a 19-line one took 2,245 tokens and 8 s on 3 Nov 2026).
 MAX_TOKENS = 8192
@@ -22,23 +23,27 @@ class ClaudeError(Exception):
 
 def complete_json(system: str, user: str, schema: dict, max_tokens: int = MAX_TOKENS):
     """Return (data, message): the JSON the model produced and the raw API message."""
-    message = _post({
-        "model": config.claude_model(),
-        "max_tokens": max_tokens,
-        "thinking": {"type": "disabled"},
-        "output_config": {
-            "effort": "low",
-            "format": {"type": "json_schema", "schema": schema},
-        },
-        "system": system,
-        "messages": [{"role": "user", "content": user}],
-    })
+    message = _post(
+        {
+            "model": config.claude_model(),
+            "max_tokens": max_tokens,
+            "thinking": {"type": "disabled"},
+            "output_config": {
+                "effort": "low",
+                "format": {"type": "json_schema", "schema": schema},
+            },
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+    )
     # A refusal or a cut-off answer may not match the schema.
     stop_reason = message.get("stop_reason")
     if stop_reason in ("refusal", "max_tokens"):
         raise ClaudeError(f"stop_reason {stop_reason}")
     text = "".join(
-        block.get("text", "") for block in message.get("content", []) if block.get("type") == "text"
+        block.get("text", "")
+        for block in message.get("content", [])
+        if block.get("type") == "text"
     )
     try:
         return json.loads(text), message

@@ -1,4 +1,5 @@
 """Claude API client tests. urlopen is faked; nothing is sent."""
+
 import io
 import json
 import unittest
@@ -11,10 +12,17 @@ import claude_api
 import config
 
 API_KEY = "sk-ant-test-key"
-SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": False,
+}
 
 
-def api_message(text='{"events": [], "clarify": null}', stop_reason="end_turn", content=None):
+def api_message(
+    text='{"events": [], "clarify": null}', stop_reason="end_turn", content=None
+):
     return {
         "model": "claude-haiku-5-5",
         "stop_reason": stop_reason,
@@ -24,17 +32,25 @@ def api_message(text='{"events": [], "clarify": null}', stop_reason="end_turn", 
 
 
 def http_error(code, error_type="overloaded_error", message="Overloaded"):
-    body = json.dumps({"type": "error", "error": {"type": error_type, "message": message}}).encode()
-    return urllib.error.HTTPError(claude_api.API_URL, code, "error", {}, io.BytesIO(body))
+    body = json.dumps(
+        {"type": "error", "error": {"type": error_type, "message": message}}
+    ).encode()
+    return urllib.error.HTTPError(
+        claude_api.API_URL, code, "error", {}, io.BytesIO(body)
+    )
 
 
 class ClaudeApiTest(unittest.TestCase):
     def setUp(self):
-        self.responses = []   # each entry: a message dict to return, or an exception to raise
+        self.responses = (
+            []
+        )  # each entry: a message dict to return, or an exception to raise
         self.requests = []
         patches = [
             mock.patch.object(config, "secret", return_value=API_KEY),
-            mock.patch.object(claude_api.urllib.request, "urlopen", side_effect=self.urlopen),
+            mock.patch.object(
+                claude_api.urllib.request, "urlopen", side_effect=self.urlopen
+            ),
             mock.patch.object(claude_api.time, "sleep"),
         ]
         for patch in patches:
@@ -61,14 +77,20 @@ class ClaudeApiTest(unittest.TestCase):
         self.assertEqual(request.get_header("Anthropic-version"), "2023-06-01")
         self.assertEqual(request.get_header("Content-type"), "application/json")
         self.assertLessEqual(timeout, claude_api.TIMEOUT_SECONDS)
-        self.assertEqual(json.loads(request.data), {
-            "model": "claude-haiku-5-5",
-            "max_tokens": claude_api.MAX_TOKENS,
-            "thinking": {"type": "disabled"},
-            "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
-            "system": "system text",
-            "messages": [{"role": "user", "content": "user text"}],
-        })
+        self.assertEqual(
+            json.loads(request.data),
+            {
+                "model": "claude-haiku-5-5",
+                "max_tokens": claude_api.MAX_TOKENS,
+                "thinking": {"type": "disabled"},
+                "output_config": {
+                    "effort": "low",
+                    "format": {"type": "json_schema", "schema": SCHEMA},
+                },
+                "system": "system text",
+                "messages": [{"role": "user", "content": "user text"}],
+            },
+        )
 
     def test_token_limit_can_be_set_per_call(self):
         self.responses = [api_message()]
@@ -82,7 +104,10 @@ class ClaudeApiTest(unittest.TestCase):
         self.assertEqual(message["usage"]["input_tokens"], 10)
 
     def test_reads_text_blocks_by_type(self):
-        content = [{"type": "thinking", "thinking": "", "signature": "x"}, {"type": "text", "text": '{"a": 1}'}]
+        content = [
+            {"type": "thinking", "thinking": "", "signature": "x"},
+            {"type": "text", "text": '{"a": 1}'},
+        ]
         self.responses = [api_message(content=content)]
         self.assertEqual(self.call()[0], {"a": 1})
 
@@ -108,18 +133,25 @@ class ClaudeApiTest(unittest.TestCase):
 
     def test_gives_up_after_the_second_failure(self):
         self.responses = [http_error(529), http_error(529)]
-        with self.assertRaisesRegex(claude_api.ClaudeError, "HTTP 529 overloaded_error: Overloaded"):
+        with self.assertRaisesRegex(
+            claude_api.ClaudeError, "HTTP 529 overloaded_error: Overloaded"
+        ):
             self.call()
         self.assertEqual(len(self.requests), 2)
 
     def test_bad_request_is_not_retried(self):
         self.responses = [http_error(400, "invalid_request_error", "bad schema")]
-        with self.assertRaisesRegex(claude_api.ClaudeError, "HTTP 400 invalid_request_error: bad schema"):
+        with self.assertRaisesRegex(
+            claude_api.ClaudeError, "HTTP 400 invalid_request_error: bad schema"
+        ):
             self.call()
         self.assertEqual(len(self.requests), 1)
 
     def test_network_errors_never_leak_the_api_key(self):
-        for failure in (urllib.error.URLError(f"dns failure {API_KEY}"), TimeoutError()):
+        for failure in (
+            urllib.error.URLError(f"dns failure {API_KEY}"),
+            TimeoutError(),
+        ):
             with self.subTest(failure=type(failure).__name__):
                 self.responses = [failure]
                 with self.assertRaises(claude_api.ClaudeError) as caught:

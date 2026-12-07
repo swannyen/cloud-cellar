@@ -1,4 +1,5 @@
 """Message text the bot sends (PLAN.md §4.4)."""
+
 from datetime import date, datetime
 
 import config
@@ -71,11 +72,15 @@ When I had to guess the item, tap Same item or New item under my reply."""
 FORMAT_HINT = "Didn't catch that. Try: + rice 5kg $12 @ntuc — or /help for all formats."
 DATE_FORMAT = "Write it as day/month/year, like: + rice 5kg $12 @ntuc on 15/09/2026"
 DATE_HINT = f"I can't read that date, so that line isn't recorded. {DATE_FORMAT}"
-EXPIRY_HINT = ("I can't read that expiry, so that line isn't recorded. Write it after exp, like: "
-               "exp 31/12/2026, exp 12/27 or exp jan 2028 (a month on its own means its 1st).")
+EXPIRY_HINT = (
+    "I can't read that expiry, so that line isn't recorded. Write it after exp, like: "
+    "exp 31/12/2026, exp 12/27 or exp jan 2028 (a month on its own means its 1st)."
+)
 USE_USAGE = "Which one to use next? Send /use and the item, e.g. /use body wash"
-USE_AFTER = 3   # how many lots /use lists after the one to use next
-FREE_TEXT_FAILED = "I couldn't read that just now. Please send it again, or use the format (/help)."
+USE_AFTER = 3  # how many lots /use lists after the one to use next
+FREE_TEXT_FAILED = (
+    "I couldn't read that just now. Please send it again, or use the format (/help)."
+)
 NO_ITEMS = "No items yet. Log one like this: + rice 5kg $12 @ntuc"
 NOT_AVAILABLE_YET = "That command isn't available yet."
 NOTHING_TO_UNDO = "Nothing to undo in the last 24 hours."
@@ -84,28 +89,55 @@ SET_USAGE = "Use it like this: /set toilet paper pack 10"
 UNIT_USAGE = "Use it like this: /unit sticks = pcs"
 BRAND_USAGE = "Use it like this: /brand kans"
 LIST_USAGE = "Use it like this: /list toilet paper — for how much is left and of which brands. /listitems shows everything."
-PRICE_USAGE = "Use it like this: /price toilet paper — for its best, usual and latest prices."
+PRICE_USAGE = (
+    "Use it like this: /price toilet paper — for its best, usual and latest prices."
+)
 RENAME_USAGE = "Use it like this: /rename dish soap = dishwashing liquid"
-FORGET_USAGE = ("Use it like this: /forget alias loo roll — or /forget brand kans — or /forget unit sticks "
-                "— or /forget store giant")
+FORGET_USAGE = (
+    "Use it like this: /forget alias loo roll — or /forget brand kans — or /forget unit sticks "
+    "— or /forget store giant"
+)
 NO_BRANDS = "No brands yet. Teach me one with /brand <name>."
 ENTRY_COMMAND_USAGE = "Use it like this: /add rice 5kg $12 @ntuc — or /used dish soap — or /stocktake rice 2x5kg"
-NO_PRICE_HINT = ("No price on that, so it isn't recorded. Add the price, like /bought rice 5kg $12 "
-                 "— or use /add if there isn't one.")
+NO_PRICE_HINT = (
+    "No price on that, so it isn't recorded. Add the price, like /bought rice 5kg $12 "
+    "— or use /add if there isn't one."
+)
 TOO_OLD_TO_CHANGE = "Too old to change — use /alias or /undo"
 ENTRY_WAS_UNDONE = "That entry was undone, so there is nothing to change."
 BUTTON_FAILED = "Sorry, that didn't work — please try again"
 
-_UNIT_NAMES = {"piece": "pieces", "roll": "rolls", "sheet": "sheets", "g": "grams", "ml": "millilitres"}
+_UNIT_NAMES = {
+    "piece": "pieces",
+    "roll": "rolls",
+    "sheet": "sheets",
+    "g": "grams",
+    "ml": "millilitres",
+}
 _COUNT_UNITS = {"piece": "pieces", "roll": "rolls", "sheet": "sheets"}
 # For the examples in questions: (a pack size, the unit word to type).
-_EXAMPLES = {"piece": (5, "pcs"), "roll": (10, "rolls"), "sheet": (100, "sheets"), "g": (5, "kg"), "ml": (1, "L")}
+_EXAMPLES = {
+    "piece": (5, "pcs"),
+    "roll": (10, "rolls"),
+    "sheet": (100, "sheets"),
+    "g": (5, "kg"),
+    "ml": (1, "L"),
+}
 _KEYWORDS = {"bought": "+", "used": "-", "stock_count": "have", "price_check": "?"}
 LATEST_PRICES = 5
 
 
-def event_line(item, event, created=False, read_from=None, missed=(), verdict=None, already_counted=False,
-               in_home=None, untracked=None) -> str:
+def event_line(
+    item,
+    event,
+    created=False,
+    read_from=None,
+    missed=(),
+    verdict=None,
+    already_counted=False,
+    in_home=None,
+    untracked=None,
+) -> str:
     """The one-line confirmation for a recorded event.
 
     read_from is the sender's phrase when the item was a guess (a close spelling or
@@ -117,24 +149,43 @@ def event_line(item, event, created=False, read_from=None, missed=(), verdict=No
     in that isn't tracked, so the price was left out.
     """
     text = describe(item, event, name_suffix=" (new item)" if created else "")
-    if event["action"] in ("finished", "opened_last") and event.get("brand") and item.get("stock_est"):
-        text += f", {quantity(item['stock_est'], item['base_unit'])} left"   # the other brands are still there
+    if (
+        event["action"] in ("finished", "opened_last")
+        and event.get("brand")
+        and item.get("stock_est")
+    ):
+        text += f", {quantity(item['stock_est'], item['base_unit'])} left"  # the other brands are still there
     if event["action"] == "used" and item.get("stock_est") is not None:
         # item is as it stands after the entry, so this is what the family should still find at home.
         text += f", {_stock(item)} left" if item["stock_est"] else ", none left"
-    if event["action"] == "stock_count" and item.get("stock_est") not in (None, model.event_qty(event, item.get("pack_size"))):
+    if event["action"] == "stock_count" and item.get("stock_est") not in (
+        None,
+        model.event_qty(event, item.get("pack_size")),
+    ):
         # The count adds to the day's stocktake, or to what was there. Sizes differ in a stocktake, so no pack count.
         text += f", {quantity(item['stock_est'], item['base_unit'])} in all"
     tick = "" if event["action"] == "price_check" else "✓ "
     notes = f' (Read "{read_from}" as {item["name"]}.)' if read_from else ""
     notes += f" (Didn't catch the {' or '.join(missed)}.)" if missed else ""
-    notes += " (Stock stays the same: it was counted or ran out after that date.)" if already_counted else ""
-    notes += f" (I don't track {untracked} prices yet, so the price isn't recorded.)" if untracked else ""
+    notes += (
+        " (Stock stays the same: it was counted or ran out after that date.)"
+        if already_counted
+        else ""
+    )
+    notes += (
+        f" (I don't track {untracked} prices yet, so the price isn't recorded.)"
+        if untracked
+        else ""
+    )
     code = pricing.event_currency(event)
     compared = [
         price_verdict(verdict, item["base_unit"], code) if verdict else "",
         home_line(in_home, item["base_unit"]) if in_home else "",
-        rate_line(event) if event.get("total_price") and event["action"] in pricing.PRICED_ACTIONS else "",
+        (
+            rate_line(event)
+            if event.get("total_price") and event["action"] in pricing.PRICED_ACTIONS
+            else ""
+        ),
     ]
     compared = "".join(f" {part}" for part in compared if part)
     return f"{tick}{text}.{compared}{notes}"
@@ -150,28 +201,52 @@ def summary(item, event) -> str:
     unit = item["base_unit"]
     amount = _amount(event, item)
     code = pricing.event_currency(event)
-    price = money(event["total_price"], code) + _in_home(event) if event.get("total_price") else ""
+    price = (
+        money(event["total_price"], code) + _in_home(event)
+        if event.get("total_price")
+        else ""
+    )
     store = f" at {event['store']}" if event.get("store") else ""
-    per_unit = unit_price(event["unit_price"], unit, code) if event.get("unit_price") else ""
+    per_unit = (
+        unit_price(event["unit_price"], unit, code) if event.get("unit_price") else ""
+    )
     action = event["action"]
     dated = _dated(event)
     if action == "bought":
         text = "bought" + _join(amount, f"for {price}" if price else "") + store
-        return text + (f" ({per_unit})" if per_unit else "") + dated + _described(event) + _expires(event)
+        return (
+            text
+            + (f" ({per_unit})" if per_unit else "")
+            + dated
+            + _described(event)
+            + _expires(event)
+        )
     if action == "price_check":
         text = price + (f" for {amount}" if amount else "")
-        return text + (f" = {per_unit}" if per_unit else "") + store + dated + ". Price noted"
+        return (
+            text
+            + (f" = {per_unit}" if per_unit else "")
+            + store
+            + dated
+            + ". Price noted"
+        )
     if action == "stock_count":
         if event.get("adds"):
             text = f"added {amount} to the stock" if amount else "added to the stock"
         else:
             text = f"counted {amount} in stock" if amount else "noted as in stock"
         return text + dated + _described(event) + _expires(event)
-    named = f"{event['brand']} " if event.get("brand") else ""   # "Aesop marked finished": only that brand
+    named = (
+        f"{event['brand']} " if event.get("brand") else ""
+    )  # "Aesop marked finished": only that brand
     if action == "opened_last":
-        return f"{named}marked as running low" + dated  # also used for "running low", not only "opened the last one"
+        return (
+            f"{named}marked as running low" + dated
+        )  # also used for "running low", not only "opened the last one"
     if action == "used":
-        brand = f": {event['brand']}" if event.get("brand") else ""   # whose bottle it was
+        brand = (
+            f": {event['brand']}" if event.get("brand") else ""
+        )  # whose bottle it was
         return (f"used {amount}" if amount else "used some") + brand + dated
     if action == "finished":
         return f"{named}marked finished" + dated
@@ -179,8 +254,11 @@ def summary(item, event) -> str:
 
 
 def _in_home(event) -> str:
-    """" ($5.70)" after a foreign price: the SGD price as written, or "≈" one at the day's rate."""
-    if event.get("total_price_home") is None or pricing.event_currency(event) == config.home_currency():
+    """ " ($5.70)" after a foreign price: the SGD price as written, or "≈" one at the day's rate."""
+    if (
+        event.get("total_price_home") is None
+        or pricing.event_currency(event) == config.home_currency()
+    ):
         return ""
     about = "" if event.get("fx_source") == "written" else "≈ "
     return f" ({about}{money(event['total_price_home'])})"
@@ -226,23 +304,27 @@ def _dated(event) -> str:
     """The day an entry dated in the past happened, spelled out so that a misread date is obvious."""
     if not event.get("logged_at"):
         return ""
-    day = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).astimezone(pricing.SGT)
+    day = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).astimezone(
+        pricing.SGT
+    )
     return f" on {day:%a} {day.day} {day:%b %Y}"
 
 
 def _described(event) -> str:
-    """": 半亩花田 pink" for a pack with a description, so the reply shows how it was read."""
+    """ ": 半亩花田 pink" for a pack with a description, so the reply shows how it was read."""
     if not event.get("description"):
         return ""
     return ": " + " ".join(filter(None, [event.get("brand"), event["description"]]))
 
 
 def _expires(event) -> str:
-    """", expires Jan 2028", or ", expired ..." for something past its date when it was logged."""
+    """ ", expires Jan 2028", or ", expired ..." for something past its date when it was logged."""
     if not event.get("expires_on"):
         return ""
     on = date.fromisoformat(event["expires_on"])
-    logged = datetime.fromisoformat((event.get("logged_at") or event["at"]).replace("Z", "+00:00"))
+    logged = datetime.fromisoformat(
+        (event.get("logged_at") or event["at"]).replace("Z", "+00:00")
+    )
     return f", {'expired' if on < logged.astimezone(pricing.SGT).date() else 'expires'} {expiry_day(on)}"
 
 
@@ -255,18 +337,27 @@ def use_next(item, batches, today) -> str:
     """The /use reply: which lot to use next, by earliest expiry. batches is model.batches_left."""
     name = item["name"]
     if not batches:
-        return f"There's no {name} left, as far as I know." if item.get("stock_est") == 0 else (
-            f"{name} hasn't been counted yet. Count it with its expiry, like: have {name.lower()} 2x{_example(item)} exp 01/2028")
+        return (
+            f"There's no {name} left, as far as I know."
+            if item.get("stock_est") == 0
+            else (
+                f"{name} hasn't been counted yet. Count it with its expiry, like: have {name.lower()} 2x{_example(item)} exp 01/2028"
+            )
+        )
     if not any(batch["expires_on"] for batch in batches):
-        return (f"No expiry dates are recorded for {name}, so I can't tell which goes first. "
-                f"Count it again with them, like: have {name.lower()} 2x{_example(item)} exp 01/2028")
+        return (
+            f"No expiry dates are recorded for {name}, so I can't tell which goes first. "
+            f"Count it again with them, like: have {name.lower()} 2x{_example(item)} exp 01/2028"
+        )
     first, *rest = batches
     lines = [f"{name}: use this one next.", f"• {_batch(first, item, today)}"]
     if rest:
         lines.append("After that:")
         lines += [f"• {_batch(batch, item, today)}" for batch in rest[:USE_AFTER]]
     if len(rest) > USE_AFTER:
-        lines.append(f"…and {len(rest) - USE_AFTER} more. /list {name.lower()} shows them by brand.")
+        lines.append(
+            f"…and {len(rest) - USE_AFTER} more. /list {name.lower()} shows them by brand."
+        )
     return "\n".join(lines)
 
 
@@ -275,13 +366,23 @@ def _batch(batch, item, today) -> str:
     unit = item["base_unit"]
     amount, size = batch["amount"], batch["size"]
     packs = amount / size if size else None
-    how_much = f"{_number(packs)} × {quantity(size, unit)}" if packs and packs == int(packs) else quantity(amount, unit)
+    how_much = (
+        f"{_number(packs)} × {quantity(size, unit)}"
+        if packs and packs == int(packs)
+        else quantity(amount, unit)
+    )
     if batch["expires_on"]:
         on = date.fromisoformat(batch["expires_on"])
-        when = f"expired {expiry_day(on)}, so check it first" if on < today else f"expires {expiry_day(on)}"
+        when = (
+            f"expired {expiry_day(on)}, so check it first"
+            if on < today
+            else f"expires {expiry_day(on)}"
+        )
     else:
         when = "no expiry noted"
-    named = " ".join(filter(None, [batch["brand"], batch.get("description")])) or "no brand"
+    named = (
+        " ".join(filter(None, [batch["brand"], batch.get("description")])) or "no brand"
+    )
     return f"{named}, {how_much}, {when}"
 
 
@@ -313,8 +414,14 @@ def price_verdict(verdict, base_unit, code=None) -> str:
     if kind == pricing.BEST:
         if verdict["price"] < verdict["best"]["unit_price"]:
             return f"🔥 Best{named} price yet. It was {best}."
-        return f"🔥 As good as your best{named} price: {best}." if foreign else f"🔥 As good as your best: {best}."
-    usual = unit_price(verdict["usual"], base_unit, code) if kind == pricing.ABOVE else ""
+        return (
+            f"🔥 As good as your best{named} price: {best}."
+            if foreign
+            else f"🔥 As good as your best: {best}."
+        )
+    usual = (
+        unit_price(verdict["usual"], base_unit, code) if kind == pricing.ABOVE else ""
+    )
     if kind == pricing.GOOD:
         return f"Good{named} price. Best seen: {best}."
     if kind == pricing.ABOVE:
@@ -341,29 +448,47 @@ def price_book(item, by_currency, cheapest=None) -> str:
         if code != home:
             lines.append(f"In {code}:")
         best = pricing.best_point(points)
-        lines.append(f"Best: {_price_at(best, unit, code)}, {_day(best['day'])}{_home_value(best, unit, code)}")
+        lines.append(
+            f"Best: {_price_at(best, unit, code)}, {_day(best['day'])}{_home_value(best, unit, code)}"
+        )
         if len(points) > 1:
-            lines.append(f"Usual: {unit_price(pricing.usual_price(points), unit, code)}")
+            lines.append(
+                f"Usual: {unit_price(pricing.usual_price(points), unit, code)}"
+            )
         lines.append("Latest:")
-        lines += [_price_line(point, unit, code) for point in reversed(points[-LATEST_PRICES:])]
-    foreign_values = [point["unit_price_home"] for code, points in by_currency if code != home for point in points]
+        lines += [
+            _price_line(point, unit, code)
+            for point in reversed(points[-LATEST_PRICES:])
+        ]
+    foreign_values = [
+        point["unit_price_home"]
+        for code, points in by_currency
+        if code != home
+        for point in points
+    ]
     if cheapest and any(value is not None for value in foreign_values):
         code = cheapest["currency"]
-        lines.append(f"Cheapest anywhere, in {home}: {_price_at(cheapest, unit, code)}, {_day(cheapest['day'])}"
-                     f"{_home_value(cheapest, unit, code)}")
+        lines.append(
+            f"Cheapest anywhere, in {home}: {_price_at(cheapest, unit, code)}, {_day(cheapest['day'])}"
+            f"{_home_value(cheapest, unit, code)}"
+        )
     return "\n".join(lines)
 
 
 def _price_line(point, base_unit, code=None) -> str:
     """One line of /price: "• 9 Oct: $0.15/piece at Taobao, paid, logged twice"."""
     count = point["entries"]
-    logged = "" if count == 1 else ", logged twice" if count == 2 else f", logged {count} times"
+    logged = (
+        ""
+        if count == 1
+        else ", logged twice" if count == 2 else f", logged {count} times"
+    )
     paid = "paid" if point["paid"] else "seen"
     return f"• {_day(point['day'])}: {_price_at(point, base_unit, code)}{_home_value(point, base_unit, code)}, {paid}{logged}"
 
 
 def _home_value(point, base_unit, code) -> str:
-    """" (≈ $0.10/100 g)" after a foreign price with a base-currency value; "" otherwise."""
+    """ " (≈ $0.10/100 g)" after a foreign price with a base-currency value; "" otherwise."""
     if code in (None, config.home_currency()) or point.get("unit_price_home") is None:
         return ""
     return f" (≈ {unit_price(point['unit_price_home'], base_unit)})"
@@ -390,10 +515,14 @@ def ask_pack_size(item, entry, read_from=None) -> str:
     example = _resend(entry, f"{count}x{size}{word}")
     guess = _guess_note(item, read_from)
     if unit in _COUNT_UNITS:
-        return (f"How many in each pack of {item['name']}? Resend like: {example} — "
-                f"or write {count}{word} if you mean single {_COUNT_UNITS[unit]}.{guess}")
-    return (f"How much is in each pack of {item['name']}? Resend like: {example} — "
-            f"or write the total, like {size}{word}.{guess}")
+        return (
+            f"How many in each pack of {item['name']}? Resend like: {example} — "
+            f"or write {count}{word} if you mean single {_COUNT_UNITS[unit]}.{guess}"
+        )
+    return (
+        f"How much is in each pack of {item['name']}? Resend like: {example} — "
+        f"or write the total, like {size}{word}.{guess}"
+    )
 
 
 def ask_packs_or_units(item, entry, read_from=None) -> str:
@@ -401,27 +530,39 @@ def ask_packs_or_units(item, entry, read_from=None) -> str:
     unit = item["base_unit"]
     count = entry["quantity"]["packs"]
     example = _resend(entry, f"{_number(count)}{_EXAMPLES[unit][1]}")
-    return (f"Is that {quantity(count, unit)} of {item['name']}, or {_packs(count)}? Resend like: {example} — "
-            f"or write {_packs(count)} if you mean packs of {quantity(item['pack_size'], unit)}."
-            f"{_guess_note(item, read_from)}")
+    return (
+        f"Is that {quantity(count, unit)} of {item['name']}, or {_packs(count)}? Resend like: {example} — "
+        f"or write {_packs(count)} if you mean packs of {quantity(item['pack_size'], unit)}."
+        f"{_guess_note(item, read_from)}"
+    )
 
 
 def count_unread(item, entry, read_from=None) -> str:
     """Sent instead of recording a count whose quantity couldn't be read: taken as one pack, it would replace the real figure."""
     size, word = _EXAMPLES[item["base_unit"]]
-    return (f"Couldn't read how much {item['name']} that counts, so it isn't recorded. "
-            f"Resend like: {_resend(entry, f'2x{size}{word}')}{_guess_note(item, read_from)}")
+    return (
+        f"Couldn't read how much {item['name']} that counts, so it isn't recorded. "
+        f"Resend like: {_resend(entry, f'2x{size}{word}')}{_guess_note(item, read_from)}"
+    )
 
 
 def _resend(entry, amount) -> str:
     """The sender's line in the format with the amount filled in, keeping the brand, prices and store."""
-    price = f" {money(entry['total_price'], entry.get('currency'))}" if entry.get("total_price") else ""
+    price = (
+        f" {money(entry['total_price'], entry.get('currency'))}"
+        if entry.get("total_price")
+        else ""
+    )
     if entry.get("total_price") and entry.get("total_price_home"):
         price += f" ({money(entry['total_price_home'])})"
     store = f" @{entry['store']}" if entry.get("store") else ""
     named = " ".join(filter(None, [entry.get("brand"), entry["phrase"]])).lower()
-    on = f" on {entry['on']['written']}" if entry.get("on") else ""  # or it would be logged as today
-    keyword = "+" if entry.get("adds") else _KEYWORDS.get(entry["action"], "+")   # "+" adds; "have" would replace
+    on = (
+        f" on {entry['on']['written']}" if entry.get("on") else ""
+    )  # or it would be logged as today
+    keyword = (
+        "+" if entry.get("adds") else _KEYWORDS.get(entry["action"], "+")
+    )  # "+" adds; "have" would replace
     return f"{keyword} {named} {amount}{price}{store}{on}"
 
 
@@ -432,9 +573,11 @@ def _guess_note(item, read_from) -> str:
 def shared_total(amounts) -> str:
     """Sent when a message gives one price for several items: nobody can say what each of them cost."""
     one = len(amounts) == 1
-    return (f"{' and '.join(money(amount) for amount in amounts)} {'covers' if one else 'cover'} several items, "
-            f"so I haven't recorded {'it' if one else 'them'} as the price of any one. "
-            "Send an item with its own price to record it.")
+    return (
+        f"{' and '.join(money(amount) for amount in amounts)} {'covers' if one else 'cover'} several items, "
+        f"so I haven't recorded {'it' if one else 'them'} as the price of any one. "
+        "Send an item with its own price to record it."
+    )
 
 
 def wrong_unit(item) -> str:
@@ -447,12 +590,14 @@ def wrong_unit(item) -> str:
 
 def not_a_product(phrase) -> str:
     """For a "+", "-" or "?" line whose item the AI didn't take for a household product."""
-    return (f'I don\'t know what "{phrase}" is, so it isn\'t recorded. Use the product\'s usual name, '
-            f"or teach me this one: /alias {phrase.lower()} = <item>")
+    return (
+        f"I don't know what \"{phrase}\" is, so it isn't recorded. Use the product's usual name, "
+        f"or teach me this one: /alias {phrase.lower()} = <item>"
+    )
 
 
 def lookup_failed(phrase) -> str:
-    return f'Couldn\'t look up "{phrase}" just now, so it isn\'t recorded. Please send that line again.'
+    return f"Couldn't look up \"{phrase}\" just now, so it isn't recorded. Please send that line again."
 
 
 def alias_saved(alias, item, previous=None) -> str:
@@ -489,19 +634,25 @@ def forgot_alias(alias, items) -> str:
 
 
 def alias_not_known(name) -> str:
-    return f'"{name}" isn\'t another name for anything I track. /list <item> shows an item\'s other names.'
+    return f"\"{name}\" isn't another name for anything I track. /list <item> shows an item's other names."
 
 
 def alias_is_the_name(item) -> str:
-    return (f"{item['name']} is what the item is called, so there is nothing to forget. "
-            f"To change it: /rename {item['name'].lower()} = <new name>")
+    return (
+        f"{item['name']} is what the item is called, so there is nothing to forget. "
+        f"To change it: /rename {item['name'].lower()} = <new name>"
+    )
 
 
 def forgot_brand(name, entries, items) -> str:
     """entries is how many entries carried the brand; items the names of the items they are on."""
     if not entries:
         return f'Forgot the brand "{name}". It wasn\'t on any entry.'
-    on, stays = ("1 entry", "That entry stays") if entries == 1 else (f"{entries} entries", "Those entries stay")
+    on, stays = (
+        ("1 entry", "That entry stays")
+        if entries == 1
+        else (f"{entries} entries", "Those entries stay")
+    )
     return f'Forgot the brand "{name}". It was on {on} ({", ".join(items)}). {stays}, without the brand.'
 
 
@@ -550,13 +701,17 @@ def name_taken(name, other) -> str:
 def pack_size_set(item) -> str:
     unit = item["base_unit"]
     size = item["pack_size"]
-    return (f"{item['name']}: a pack is now {quantity(size, unit)}, "
-            f"so a bare 2 means {quantity(2 * size, unit)}.")
+    return (
+        f"{item['name']}: a pack is now {quantity(size, unit)}, "
+        f"so a bare 2 means {quantity(2 * size, unit)}."
+    )
 
 
 def brand_saved(name) -> str:
-    return (f'Got it: "{name}" is a brand. In "{name.lower()} facial masks" I\'ll read the item as '
-            "facial masks and note the brand.")
+    return (
+        f'Got it: "{name}" is a brand. In "{name.lower()} facial masks" I\'ll read the item as '
+        "facial masks and note the brand."
+    )
 
 
 def brand_already(name) -> str:
@@ -574,7 +729,9 @@ def brands_list(brands) -> str:
         return NO_BRANDS
     lines = ["Brands:"]
     for name, items in brands:
-        lines.append(f"• {name} — {', '.join(sorted(items)) if items else 'not on any entry yet'}")
+        lines.append(
+            f"• {name} — {', '.join(sorted(items)) if items else 'not on any entry yet'}"
+        )
     return "\n".join(lines)
 
 
@@ -583,8 +740,10 @@ def unit_saved(word, means) -> str:
 
 
 def unit_unknown(target) -> str:
-    return (f'I don\'t know "{target}" as a unit. Use one I know: pcs, rolls, sheets, g, kg, ml, l, '
-            "or a pack word like pkt or box.")
+    return (
+        f'I don\'t know "{target}" as a unit. Use one I know: pcs, rolls, sheets, g, kg, ml, l, '
+        "or a pack word like pkt or box."
+    )
 
 
 def unit_taken(word) -> str:
@@ -594,13 +753,15 @@ def unit_taken(word) -> str:
 def stats(month, counts) -> str:
     """The /stats reply. month is "yyyy-mm"."""
     title = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
-    return "\n".join([
-        f"{title} so far:",
-        f"• Lines read by the format: {counts['lines_structured']}",
-        f"• AI item matches: {counts['ai_match_calls']}",
-        f"• AI free-text fallbacks: {counts['ai_full_calls']}",
-        f"• Lines I couldn't read: {counts['lines_rejected']}",
-    ])
+    return "\n".join(
+        [
+            f"{title} so far:",
+            f"• Lines read by the format: {counts['lines_structured']}",
+            f"• AI item matches: {counts['ai_match_calls']}",
+            f"• AI free-text fallbacks: {counts['ai_full_calls']}",
+            f"• Lines I couldn't read: {counts['lines_rejected']}",
+        ]
+    )
 
 
 def items_list(items) -> str:
@@ -625,12 +786,21 @@ def cellar(items) -> str:
     """The /listitems reply: what is at home, grouped by how it is doing."""
     if not items:
         return NO_ITEMS
-    headings = {"ok": "In the cellar:", "low": "Running low:", "out": "Out:", None: "Not counted yet:"}
+    headings = {
+        "ok": "In the cellar:",
+        "low": "Running low:",
+        "out": "Out:",
+        None: "Not counted yet:",
+    }
     groups = {heading: [] for heading in headings.values()}
     for item in sorted(items, key=lambda i: i["name"].lower()):
         amount = f" — {_stock(item)}" if item.get("stock_est") else ""
-        groups[headings.get(item.get("status"), headings[None])].append(f"• {item['name']}{amount}")
-    return "\n\n".join("\n".join([heading, *lines]) for heading, lines in groups.items() if lines)
+        groups[headings.get(item.get("status"), headings[None])].append(
+            f"• {item['name']}{amount}"
+        )
+    return "\n\n".join(
+        "\n".join([heading, *lines]) for heading, lines in groups.items() if lines
+    )
 
 
 def item_detail(item, by_brand) -> str:
@@ -641,14 +811,20 @@ def item_detail(item, by_brand) -> str:
         left = _stock(item)
     else:
         left = "none" if stock == 0 or status == "out" else "not counted yet"
-    lines = [f"{item['name']} ({item['item_id']})", f"Left: {left}{', running low' if status == 'low' else ''}"]
+    lines = [
+        f"{item['name']} ({item['item_id']})",
+        f"Left: {left}{', running low' if status == 'low' else ''}",
+    ]
     if item.get("pack_size"):
         lines.append(f"Pack size: {quantity(item['pack_size'], unit)}")
     brands = [brand for brand, _ in by_brand if brand]
     if brands:
         # Nobody logs which pack they opened, so this is worked out, not counted.
         lines.append("By brand, if what expires first is used first:")
-        lines += [f"• {brand or 'no brand'} — {quantity(amount, unit)}" for brand, amount in by_brand]
+        lines += [
+            f"• {brand or 'no brand'} — {quantity(amount, unit)}"
+            for brand, amount in by_brand
+        ]
     elif by_brand:
         lines.append("Brand: not noted")
     earlier = [brand for brand in item.get("brands", []) if brand not in brands]
@@ -663,7 +839,9 @@ def _stock(item) -> str:
     """How much of an item there is: "20 rolls (2 packs)", or just "20 rolls" without a pack size."""
     amount = quantity(item["stock_est"], item["base_unit"])
     pack_size = item.get("pack_size")
-    return f"{amount} ({_packs(item['stock_est'] / pack_size)})" if pack_size else amount
+    return (
+        f"{amount} ({_packs(item['stock_est'] / pack_size)})" if pack_size else amount
+    )
 
 
 def money(value, code=None) -> str:
@@ -675,7 +853,11 @@ def quantity(amount, base_unit) -> str:
     """An amount in base units, e.g. "3.6 kg", "750 ml", "10 rolls"."""
     if base_unit in ("g", "ml"):
         large = "kg" if base_unit == "g" else "L"
-        return f"{_number(amount / 1000)} {large}" if amount >= 1000 else f"{_number(amount)} {base_unit}"
+        return (
+            f"{_number(amount / 1000)} {large}"
+            if amount >= 1000
+            else f"{_number(amount)} {base_unit}"
+        )
     return f"{_number(amount)} {base_unit if amount == 1 else _COUNT_UNITS[base_unit]}"
 
 
@@ -700,7 +882,9 @@ def _amount(event, item) -> str:
         return quantity(total, unit)
     if packs == 1:
         return f"1 pack of {quantity(total, unit)}"
-    return f"{_packs(packs)} × {quantity(total / packs, unit)} ({quantity(total, unit)})"
+    return (
+        f"{_packs(packs)} × {quantity(total / packs, unit)} ({quantity(total, unit)})"
+    )
 
 
 def _packs(count) -> str:
@@ -717,13 +901,14 @@ def _join(*parts) -> str:
 
 # --- Currencies (PLAN.md §8.5) --------------------------------------------------
 
+
 def untracked_currency(code) -> str:
     """For a line in the format priced in a currency the bot doesn't track."""
     return f"I don't track {code} prices yet, so that line isn't recorded. Prices can be in {_currency_examples()}."
 
 
 def _currency_examples() -> str:
-    """"SGD ($12.90), MYR (RM12.90), USD (US$12.90) or CNY (¥12.90)": the base currency first."""
+    """ "SGD ($12.90), MYR (RM12.90), USD (US$12.90) or CNY (¥12.90)": the base currency first."""
     home = config.home_currency()
     codes = [home] + [code for code in currency.CURRENCIES if code != home]
     named = [f"{code} ({money(12.90, code)})" for code in codes]

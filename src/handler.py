@@ -4,6 +4,7 @@ Flow is PLAN.md §4.1. Phase 1 routes commands, chat messages (the pipeline in
 PLAN.md §5: format first, AI last) and the match-confirmation buttons; the
 nudge buttons arrive in Phase 3.
 """
+
 import base64
 import hmac
 import json
@@ -28,7 +29,9 @@ import telegram_api
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-SECRET_HEADER = "x-telegram-bot-api-secret-token"  # function URLs lowercase header names
+SECRET_HEADER = (
+    "x-telegram-bot-api-secret-token"  # function URLs lowercase header names
+)
 ERROR_REPLY = "Sorry, I couldn't process that — please try again"
 
 
@@ -77,12 +80,20 @@ def _parse_update(event) -> dict:
 
 
 def _chat_id(update):
-    message = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
+    message = (
+        update.get("message")
+        or (update.get("callback_query") or {}).get("message")
+        or {}
+    )
     return (message.get("chat") or {}).get("id")
 
 
 def _message_id(update):
-    return (update.get("message") or {}).get("message_id") if isinstance(update, dict) else None
+    return (
+        (update.get("message") or {}).get("message_id")
+        if isinstance(update, dict)
+        else None
+    )
 
 
 def _route(update, chat_id):
@@ -99,16 +110,22 @@ def _route(update, chat_id):
     sender = {"id": sender.get("id", 0), "name": sender.get("first_name") or "Someone"}
     rows = []
     if text.startswith("/") and not structured.is_entry_command(text):
-        logger.info("update %s: command %s", update_id, text.split()[0].split("@")[0][:20])
+        logger.info(
+            "update %s: command %s", update_id, text.split()[0].split("@")[0][:20]
+        )
         reply = commands.handle(text, sender, now=int(time.time()))
     else:
         # Chat, or /add, /bought, /used and /stocktake, which are the format written as commands.
-        reply, rows = _handle_chat(update_id, text, sender, message.get("date") or int(time.time()))
+        reply, rows = _handle_chat(
+            update_id, text, sender, message.get("date") or int(time.time())
+        )
         if not reply and text.startswith("/"):
             reply = replies.ENTRY_COMMAND_USAGE  # "/add" with nothing after it
     if reply:
         with_buttons = {"buttons": rows} if rows else {}
-        telegram_api.send_message(chat_id, reply, reply_to=message.get("message_id"), **with_buttons)
+        telegram_api.send_message(
+            chat_id, reply, reply_to=message.get("message_id"), **with_buttons
+        )
 
 
 class _Lookups:
@@ -140,14 +157,14 @@ def _handle_chat(update_id, text, sender, sent_at):
     """Run each line through the pipeline in PLAN.md §5. Returns (reply or None, button rows)."""
     items = store.list_items()
     lookups = _Lookups()
-    entries = []     # lines read by code
-    free_text = []   # lines for the AI fallback
-    attempts = 0     # how many of those started with a format keyword
-    rejected = 0     # lines that get the format hint
-    bad_dates = 0    # lines that get the date hint
+    entries = []  # lines read by code
+    free_text = []  # lines for the AI fallback
+    attempts = 0  # how many of those started with a format keyword
+    rejected = 0  # lines that get the format hint
+    bad_dates = 0  # lines that get the date hint
     bad_expiries = 0  # lines that get the expiry hint
-    no_prices = 0    # /bought lines with no price
-    untracked = []   # currencies that aren't tracked, that format lines were priced in
+    no_prices = 0  # /bought lines with no price
+    untracked = []  # currencies that aren't tracked, that format lines were priced in
     for line in filter(None, (line.strip() for line in text.splitlines())):
         kind, entry = _read_line(line, items, lookups)
         if kind == "entry":
@@ -167,7 +184,15 @@ def _handle_chat(update_id, text, sender, sent_at):
             attempts += 1
         elif kind == "free text":
             free_text.append(line)
-    if not (entries or free_text or rejected or bad_dates or bad_expiries or no_prices or untracked):
+    if not (
+        entries
+        or free_text
+        or rejected
+        or bad_dates
+        or bad_expiries
+        or no_prices
+        or untracked
+    ):
         return None, []  # ordinary chat
 
     counts = Counter()
@@ -176,7 +201,9 @@ def _handle_chat(update_id, text, sender, sent_at):
         rejected += len(free_text)
     elif free_text:
         block = "\n".join(free_text)
-        found, said = _read_free_text(update_id, block, sender, items, lookups, sent_at, counts)
+        found, said = _read_free_text(
+            update_id, block, sender, items, lookups, sent_at, counts
+        )
         entries += found
         notes += said
         if not found and not said:
@@ -185,12 +212,23 @@ def _handle_chat(update_id, text, sender, sent_at):
     lines, rows = [], []
     if entries:
         lines, applied, rows = apply.apply_entries(
-            entries, items=items, brands=lookups.brands, sender=sender, update_id=update_id,
+            entries,
+            items=items,
+            brands=lookups.brands,
+            sender=sender,
+            update_id=update_id,
             at=apply.iso_utc(sent_at),
         )
         counts.update(applied)
-    counts["lines_rejected"] += rejected + bad_dates + bad_expiries + no_prices + len(untracked)
-    logger.info("update %s: %s, %s", update_id, [entry["action"] for entry in entries], dict(counts))
+    counts["lines_rejected"] += (
+        rejected + bad_dates + bad_expiries + no_prices + len(untracked)
+    )
+    logger.info(
+        "update %s: %s, %s",
+        update_id,
+        [entry["action"] for entry in entries],
+        dict(counts),
+    )
     _count(sent_at, counts)
     if bad_dates:
         notes.append(replies.DATE_HINT)
@@ -249,11 +287,15 @@ def _read_free_text(update_id, text, sender, items, lookups, sent_at, counts):
     counts["ai_full_calls"] += 1
     logger.info(
         "update %s: free text, tokens in/out %s/%s",
-        update_id, parsed.usage.get("input_tokens"), parsed.usage.get("output_tokens"),
+        update_id,
+        parsed.usage.get("input_tokens"),
+        parsed.usage.get("output_tokens"),
     )
     # Only what is written in the message survives: see ai.ground_free_text.
     brands = matcher.known_brands(items, lookups.brands)
-    entries = ai.ground_free_text(parsed.events, text, lookups.stores, lookups.units, brands)
+    entries = ai.ground_free_text(
+        parsed.events, text, lookups.stores, lookups.units, brands
+    )
     notes = [parsed.clarify] if parsed.clarify else []
     shared = ai.shared_totals(parsed.events, text)
     if shared:
@@ -275,7 +317,9 @@ def _send_error_reply(chat_id, update):
         if callback:
             telegram_api.answer_callback_query(callback["id"], replies.BUTTON_FAILED)
         else:
-            telegram_api.send_message(chat_id, ERROR_REPLY, reply_to=_message_id(update))
+            telegram_api.send_message(
+                chat_id, ERROR_REPLY, reply_to=_message_id(update)
+            )
     except Exception:
         logger.exception("failed to send the error reply")
 

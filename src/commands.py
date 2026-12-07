@@ -7,6 +7,7 @@ Brought forward from Phase 5: /use (what to use next, by expiry date).
 Phase 4: /price by currency.
 (/add, /bought, /used and /stocktake are entries, not commands: handler.py sends them through the format parser.)
 """
+
 import re
 from datetime import datetime
 
@@ -77,13 +78,18 @@ def _use(args, now) -> str:
     events = store.list_events(item["item_id"])
     apply.recompute(item, events)
     today = datetime.fromtimestamp(now, apply.SGT).date()
-    return replies.use_next(item, model.batches_left(events, item.get("pack_size"), item["base_unit"]), today)
+    return replies.use_next(
+        item,
+        model.batches_left(events, item.get("pack_size"), item["base_unit"]),
+        today,
+    )
 
 
 def _undo(sender, now) -> str:
     """Remove the caller's newest entry from the last 24 hours. Sending it again steps back one more."""
     recent = [
-        record for record in store.list_recent_events(sender["id"])
+        record
+        for record in store.list_recent_events(sender["id"])
         if "at" in record and now - apply.epoch(record["at"]) <= UNDO_WINDOW_SECONDS
     ]
     for record in reversed(recent):
@@ -96,7 +102,9 @@ def _undo(sender, now) -> str:
         if item is not None:
             apply.refresh_item(item)
         # The item may have been renamed since the entry was logged.
-        return replies.undone(item["name"] if item else record["item_name"], record["summary"])
+        return replies.undone(
+            item["name"] if item else record["item_name"], record["summary"]
+        )
     return replies.NOTHING_TO_UNDO
 
 
@@ -120,7 +128,9 @@ def _alias(args) -> str:
         return replies.alias_full(item, apply.MAX_ALIASES)
     previous = None
     for other in others:
-        kept = [known for known in other["aliases"] if matcher.normalise(known) != alias]
+        kept = [
+            known for known in other["aliases"] if matcher.normalise(known) != alias
+        ]
         if len(kept) != len(other["aliases"]):
             other["aliases"] = kept
             store.save_item(other)
@@ -149,7 +159,9 @@ def _list(args) -> str:
     """/list <item>: how much of one item is left, and of which brands."""
     target = " ".join(args.split())
     if not target:
-        return replies.LIST_USAGE  # /list on its own is kept for the shopping list (Phase 3)
+        return (
+            replies.LIST_USAGE
+        )  # /list on its own is kept for the shopping list (Phase 3)
     item = _find_item(target, store.list_items(), close=True)
     if item is None:
         return replies.unknown_item(target)
@@ -168,7 +180,10 @@ def _price(args, now) -> str:
     if item is None:
         return replies.unknown_item(target)
     events = store.list_events(item["item_id"])
-    by_currency = [(code, pricing.price_points(events, now, code)) for code in pricing.currencies(events)]
+    by_currency = [
+        (code, pricing.price_points(events, now, code))
+        for code in pricing.currencies(events)
+    ]
     return replies.price_book(item, by_currency, pricing.cheapest_anywhere(events, now))
 
 
@@ -178,7 +193,13 @@ def _rename(args) -> str:
     name = " ".join(new.split())
     name = name[:1].upper() + name[1:]
     wanted = matcher.normalise(name)
-    if not equals or not target.strip() or not wanted or "=" in name or len(name) > ai.MAX_NAME_LENGTH:
+    if (
+        not equals
+        or not target.strip()
+        or not wanted
+        or "=" in name
+        or len(name) > ai.MAX_NAME_LENGTH
+    ):
         return replies.RENAME_USAGE
     items = store.list_items()
     item = _find_item(target, items)
@@ -192,22 +213,32 @@ def _rename(args) -> str:
     old_name = item["name"]
     item["name"] = name
     # The name covers this spelling now, so it needn't be kept as another name as well.
-    item["aliases"] = [known for known in item["aliases"] if matcher.normalise(known) != wanted]
+    item["aliases"] = [
+        known for known in item["aliases"] if matcher.normalise(known) != wanted
+    ]
     store.save_item(item)
     # The old name isn't kept: an item is mostly renamed because the old name was wrong for it.
-    return replies.renamed(old_name, item, same_words=matcher.normalise(old_name) == wanted)
+    return replies.renamed(
+        old_name, item, same_words=matcher.normalise(old_name) == wanted
+    )
 
 
 def _set(args, now) -> str:
     """/set <item> pack <n>: how many base units one pack of the item holds, e.g. "pack 10" or "pack 5kg"."""
-    match = re.fullmatch(r"(.+?)\s+pack\s+(\d+(?:\.\d+)?)\s*([^\W\d_]*)", args.strip(), re.IGNORECASE)
+    match = re.fullmatch(
+        r"(.+?)\s+pack\s+(\d+(?:\.\d+)?)\s*([^\W\d_]*)", args.strip(), re.IGNORECASE
+    )
     if not match:
         return replies.SET_USAGE
     target, number, word = match.groups()
     item = _find_item(target, store.list_items())
     if item is None:
         return replies.unknown_item(target.strip())
-    unit = structured.unit_word(word, store.list_units()) if word else (item["base_unit"], 1)
+    unit = (
+        structured.unit_word(word, store.list_units())
+        if word
+        else (item["base_unit"], 1)
+    )
     if unit is None or unit[0] == structured.PACK or float(number) <= 0:
         return replies.SET_USAGE
     if not structured.unit_fits(unit[0], item["base_unit"]):
@@ -255,7 +286,12 @@ def _brand(args, sender) -> str:
 def _forget(args) -> str:
     """/forget <alias|brand|unit|store> <name>: take back something that was taught. Entries are never removed."""
     kind, _, name = " ".join(args.split()).partition(" ")
-    forget = {"alias": _forget_alias, "brand": _forget_brand, "unit": _forget_unit, "store": _forget_store}
+    forget = {
+        "alias": _forget_alias,
+        "brand": _forget_brand,
+        "unit": _forget_unit,
+        "store": _forget_store,
+    }
     if kind.lower() not in forget or not name:
         return replies.FORGET_USAGE
     return forget[kind.lower()](name)
@@ -273,7 +309,10 @@ def _forget_alias(name) -> str:
             holders.append(item)
     if holders:
         return replies.forgot_alias(alias, holders)
-    named = next((item for item in items if alias and matcher.normalise(item["name"]) == alias), None)
+    named = next(
+        (item for item in items if alias and matcher.normalise(item["name"]) == alias),
+        None,
+    )
     return replies.alias_is_the_name(named) if named else replies.alias_not_known(name)
 
 
@@ -306,7 +345,11 @@ def _forget_unit(name) -> str:
     word = name.lower()
     meant = store.list_units().get(word)
     if meant is None:
-        return replies.built_in(word) if word in structured.UNIT_WORDS else replies.unit_not_known(word)
+        return (
+            replies.built_in(word)
+            if word in structured.UNIT_WORDS
+            else replies.unit_not_known(word)
+        )
     store.delete_unit(word)
     return replies.forgot_unit(word, meant)
 
@@ -315,7 +358,10 @@ def _forget_store(name) -> str:
     """Forget a store saved by "@", so "from <store>" is no longer read as one. Entries keep the store they name."""
     wanted = structured.squash(name)
     for saved in store.list_stores():
-        if wanted in {structured.squash(spelling) for spelling in (saved["name"], *saved.get("aliases", []))}:
+        if wanted in {
+            structured.squash(spelling)
+            for spelling in (saved["name"], *saved.get("aliases", []))
+        }:
             store.delete_store(saved["store_id"])
             return replies.forgot_store(saved["name"])
     built_in = structured.store_names().get(wanted)

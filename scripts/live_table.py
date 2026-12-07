@@ -1,4 +1,5 @@
 """Point the bot's own code (src/) at the deployed table, for scripts run from a laptop."""
+
 import os
 import sys
 from pathlib import Path
@@ -6,7 +7,9 @@ from pathlib import Path
 import boto3
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))  # so a script can import apply, store and the rest after this module
+sys.path.insert(
+    0, str(ROOT / "src")
+)  # so a script can import apply, store and the rest after this module
 
 
 def use_live_table():

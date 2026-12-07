@@ -1,4 +1,5 @@
 """Telegram Bot API calls over urllib (no third-party client)."""
+
 import json
 import urllib.error
 import urllib.request
@@ -8,14 +9,16 @@ import config
 API_BASE = "https://api.telegram.org"
 TIMEOUT_SECONDS = 10
 MAX_MESSAGE_LENGTH = 4096  # Telegram's limit for one message
-MAX_TOAST_LENGTH = 200     # and for the note shown after a button tap
+MAX_TOAST_LENGTH = 200  # and for the note shown after a button tap
 
 
 class TelegramError(Exception):
     """A Bot API call failed. The message never includes the bot token."""
 
 
-def send_message(chat_id: int, text: str, reply_to: int | None = None, buttons: list | None = None) -> dict:
+def send_message(
+    chat_id: int, text: str, reply_to: int | None = None, buttons: list | None = None
+) -> dict:
     """Send plain text, optionally as a reply to one of the chat's messages.
 
     buttons is a list of rows, each a list of (label, callback data) pairs.
@@ -25,7 +28,10 @@ def send_message(chat_id: int, text: str, reply_to: int | None = None, buttons: 
     payload = {"chat_id": chat_id, "text": text}
     if reply_to is not None:
         # Still send if the original message has been deleted in the meantime.
-        payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        payload["reply_parameters"] = {
+            "message_id": reply_to,
+            "allow_sending_without_reply": True,
+        }
     if buttons:
         payload["reply_markup"] = keyboard(buttons)
     return _call("sendMessage", payload)
@@ -33,19 +39,27 @@ def send_message(chat_id: int, text: str, reply_to: int | None = None, buttons: 
 
 def answer_callback_query(callback_id: str, text: str = ""):
     """Stop the button's spinner, with a short note shown to the person who tapped."""
-    return _call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:MAX_TOAST_LENGTH]})
+    return _call(
+        "answerCallbackQuery",
+        {"callback_query_id": callback_id, "text": text[:MAX_TOAST_LENGTH]},
+    )
 
 
 def edit_buttons(chat_id: int, message_id: int, rows: list):
     """Replace a message's buttons. rows is Telegram's own inline_keyboard list; empty removes them."""
-    payload = {"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": rows}}
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reply_markup": {"inline_keyboard": rows},
+    }
     return _call("editMessageReplyMarkup", payload)
 
 
 def keyboard(buttons: list) -> dict:
     return {
         "inline_keyboard": [
-            [{"text": label, "callback_data": data} for label, data in row] for row in buttons
+            [{"text": label, "callback_data": data} for label, data in row]
+            for row in buttons
         ]
     }
 
