@@ -5,9 +5,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fakes import FakeTable
+from fakes import FakeTable, put_event
 
-import store
+from common.datatypes import PendingMatch
+from storage import store
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -66,7 +67,7 @@ class MoveEventsTest(unittest.TestCase):
 
     def event(self, item_id, sk, text, size):
         # Entries from before quantities were stored: one pack of the size that was written.
-        store.put_event(
+        put_event(
             item_id,
             sk,
             {
@@ -82,7 +83,7 @@ class MoveEventsTest(unittest.TestCase):
         )
 
     def texts(self, item_id):
-        return [event["raw_text"] for event in store.list_events(item_id)]
+        return [event.raw_text for event in store.list_events(item_id)]
 
     def test_plan_shows_the_move_and_changes_nothing(self):
         before = dict(self.table.rows)
@@ -90,7 +91,7 @@ class MoveEventsTest(unittest.TestCase):
             "face-masks", "hand-masks", "hand masks", "Hand masks"
         )
         self.assertEqual(
-            [event["raw_text"][:10] for event in entries], ["Hand masks", "HAND masks"]
+            [event.raw_text[:10] for event in entries], ["Hand masks", "HAND masks"]
         )
         self.assertEqual(
             (source["name"], target["name"], target["base_unit"], is_new),
@@ -126,10 +127,7 @@ class MoveEventsTest(unittest.TestCase):
             store.get_event("EVT#face-masks", "2026-10-09T15:40:49Z#77#0")
         )
         moved = store.get_event("EVT#kn95-masks", "2026-10-09T15:40:49Z#77#0")
-        self.assertEqual(
-            {k: v for k, v in moved.items() if k != "pk"},
-            {k: v for k, v in original.items() if k != "pk"},
-        )
+        self.assertEqual(moved, original)
         self.assertEqual(store.get_item("kn95-masks")["stock_est"], 300)
 
     def test_all_three_moves_leave_each_item_with_its_own_entries(self):
@@ -157,7 +155,7 @@ class MoveEventsTest(unittest.TestCase):
 
     def test_recent_entry_stays_undoable_and_its_buttons_are_retired(self):
         sk = "2026-10-11T02:33:03Z#105#0"
-        store.put_event(
+        put_event(
             "face-masks",
             sk,
             {
@@ -183,13 +181,13 @@ class MoveEventsTest(unittest.TestCase):
         store.put_pending(
             "105",
             "0",
-            {
-                "phrase": "kans facial masks for",
-                "matched_item_id": "face-masks",
-                "event_pk": "EVT#face-masks",
-                "event_sk": sk,
-                "base_unit": "piece",
-            },
+            PendingMatch(
+                phrase="kans facial masks for",
+                matched_item_id="face-masks",
+                event_pk="EVT#face-masks",
+                event_sk=sk,
+                base_unit="piece",
+            ),
         )
         move_events.move("face-masks", "facial-masks", "facial masks", "Facial masks")
         (recent,) = store.list_recent_events(MEI)

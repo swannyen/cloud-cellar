@@ -11,13 +11,14 @@ A rate here is always fx_to_home: base-currency units for 1 unit of the currency
 
 import json
 import logging
-import math
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
-import currency
-import store
+from common.numeric import is_positive
+from common.timeutil import now_iso
+from parsing import currency
+from storage import store
 
 logger = logging.getLogger()
 
@@ -25,7 +26,8 @@ API_URL = "https://api.frankfurter.dev/v2/rates"
 TIMEOUT_SECONDS = 5
 USER_AGENT = "cloud-cellar-bot"
 FALLBACK_DAYS = 7  # how old a saved rate may be when the day's own can't be had
-WRITTEN, FRANKFURTER = "written", "frankfurter"  # the fx_source values
+# The fx_source values: from the two prices written on the entry, or fetched.
+WRITTEN, FRANKFURTER = "written", "frankfurter"
 
 
 class RateBook:
@@ -90,10 +92,8 @@ def fetch_rates(day, today) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             rows = json.load(response)
-    except (
-        OSError,
-        ValueError,
-    ) as err:  # URLError, HTTPError, timeouts, and a body that isn't JSON
+    # URLError, HTTPError, timeouts, and a body that isn't JSON.
+    except (OSError, ValueError) as err:
         logger.warning("exchange rates for %s: %s", day, type(err).__name__)
         return {}
     rates = {}
@@ -101,7 +101,11 @@ def fetch_rates(day, today) -> dict:
         if not isinstance(row, dict) or row.get("base") != currency.home():
             continue
         code, rate, on = row.get("quote"), row.get("rate"), row.get("date")
-        if code in currency.foreign_codes() and _positive(rate) and isinstance(on, str):
+        if (
+            code in currency.foreign_codes()
+            and is_positive(rate)
+            and isinstance(on, str)
+        ):
             rates[code] = {"rate": rate, "date": on[:10]}
     if not rates:
         logger.warning("exchange rates for %s: no usable rows", day)
@@ -121,13 +125,13 @@ def _merged(saved, fetched) -> dict:
             **{code: found["date"] for code, found in fetched.items()},
         },
         "source": FRANKFURTER,
-        "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "fetched_at": now_iso(),
     }
 
 
 def _day_rate(record, code):
     """The rate for a currency in one saved day's record, or None."""
-    if not record or not _positive((record.get("rates") or {}).get(code)):
+    if not record or not is_positive((record.get("rates") or {}).get(code)):
         return None
     return {
         "fx_to_home": currency.rate_figure(1 / record["rates"][code]),
@@ -144,12 +148,3 @@ def _recent_rate(code, day, records):
     ):
         return found
     return None
-
-
-def _positive(value) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value > 0
-    )

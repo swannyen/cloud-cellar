@@ -2,14 +2,14 @@
 
 import importlib.util
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import ai
-import currency
-import structured
+from ai import calls, prompts
+from common.datatypes import Entry, Quantity
+from parsing import currency, quantity, stores
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -72,7 +72,7 @@ class FixtureFileTest(unittest.TestCase):
             for event in fixture["expect"]:
                 with self.subTest(fixture=fixture["id"]):
                     self.assertLessEqual(set(event), allowed)
-                    self.assertIn(event["action"], ai.ACTIONS)
+                    self.assertIn(event["action"], prompts.ACTIONS)
                     self.assertNotEqual(
                         "item_id" in event,
                         "new" in event,
@@ -88,13 +88,13 @@ class FixtureFileTest(unittest.TestCase):
                     else:
                         unit = event["base_unit"]
                         for option in unit["any"] if isinstance(unit, dict) else [unit]:
-                            self.assertIn(option, ai.BASE_UNITS)
+                            self.assertIn(option, prompts.BASE_UNITS)
 
     def test_every_action_is_covered(self):
         actions = {
             event["action"] for fixture in self.fixtures for event in fixture["expect"]
         }
-        self.assertEqual(actions, set(ai.ACTIONS))
+        self.assertEqual(actions, set(prompts.ACTIONS))
 
     def test_grader_accepts_right_answers_and_rejects_wrong_ones(self):
         # Also fails if a fixture's text has been copied into the system prompt.
@@ -110,9 +110,11 @@ class RunTest(unittest.TestCase):
 
     def run_with(self, answer):
         with (
-            mock.patch.object(eval_freetext.ai, "parse_free_text", side_effect=answer),
             mock.patch.object(
-                eval_freetext.ai,
+                eval_freetext.calls, "parse_free_text", side_effect=answer
+            ),
+            mock.patch.object(
+                eval_freetext.grounding,
                 "ground_free_text",
                 side_effect=lambda events, text: events,
             ),
@@ -127,7 +129,7 @@ class RunTest(unittest.TestCase):
             and len(eval_freetext.items_for(f, self.known_items)) == len(items)
         )
         entries, clarify = eval_freetext.oracle_output(fixture, items)
-        return eval_freetext.ai.Parsed(
+        return calls.Parsed(
             entries,
             clarify,
             {"input_tokens": 100, "output_tokens": 10},
@@ -157,7 +159,7 @@ class RunTest(unittest.TestCase):
 
     def test_an_answer_from_another_model_is_a_failed_call(self):
         def other_model(*args):
-            return eval_freetext.ai.Parsed([], None, {}, "claude-opus-5-5")
+            return calls.Parsed([], None, {}, "claude-opus-5-5")
 
         self.assertIn(
             "served by 'claude-opus-5-5'", self.run_with(other_model).errors[0]
@@ -168,17 +170,7 @@ class RunTest(unittest.TestCase):
             parsed = self.oracle(text, sender, items, today)
             if not parsed.events and not parsed.clarify:
                 parsed.events = [
-                    {
-                        "action": "bought",
-                        "item_id": None,
-                        "phrase": "Tickets",
-                        "base_unit": "piece",
-                        "quantity": None,
-                        "total_price": None,
-                        "store": None,
-                        "brand": None,
-                        "missed": (),
-                    }
+                    Entry(action="bought", phrase="Tickets", base_unit="piece")
                 ]
             return parsed
 
@@ -199,7 +191,7 @@ class GroundingFixtureTest(unittest.TestCase):
 
     def test_expected_prices_are_written_in_the_message(self):
         for fixture in self.fixtures:
-            written = structured.numbers_in(fixture["text"])
+            written = quantity.numbers_in(fixture["text"])
             for event in fixture["expect"]:
                 with self.subTest(fixture=fixture["id"]):
                     for key in ("total_price", "total_price_home"):
@@ -218,9 +210,9 @@ class GroundingFixtureTest(unittest.TestCase):
                         )
 
     def test_expected_stores_are_written_in_the_message(self):
-        names = structured.store_names()
+        names = stores.store_names()
         for fixture in self.fixtures:
-            text = structured.squash(fixture["text"])
+            text = stores.squash(fixture["text"])
             for event in fixture["expect"]:
                 store = event.get("store")
                 for option in store["any"] if isinstance(store, dict) else [store]:
@@ -234,8 +226,7 @@ class GroundingFixtureTest(unittest.TestCase):
                             self.assertTrue(
                                 any(
                                     spelling in text
-                                    for spelling in spellings
-                                    + [structured.squash(option)]
+                                    for spelling in spellings + [stores.squash(option)]
                                 )
                             )
 
@@ -266,7 +257,7 @@ class GraderTest(unittest.TestCase):
             "item_id": "rice",
             "phrase": "rice",
             "base_unit": "g",
-            "quantity": {"kind": "amount", "amount": 5000, "unit": "g"},
+            "quantity": Quantity.of_amount(5000, "g"),
             "total_price": 13.5,
             "currency": "SGD",
             "total_price_home": None,
@@ -276,10 +267,9 @@ class GraderTest(unittest.TestCase):
         }
         entry.update(changes)
         if entry["total_price"] is None and "currency" not in changes:
-            entry["currency"] = (
-                None  # as ground_free_text leaves an entry with no price
-            )
-        return [entry]
+            # As ground_free_text leaves an entry with no price.
+            entry["currency"] = None
+        return [Entry(**entry)]
 
     def test_a_price_is_sgd_unless_the_fixture_says_otherwise(self):
         self.assertFalse(self.passes(self.FIXTURE, self.got(currency="MYR")))
@@ -346,21 +336,17 @@ class GraderTest(unittest.TestCase):
         self.assertTrue(
             self.passes(
                 self.FIXTURE,
-                self.got(
-                    quantity={"kind": "packs_of", "packs": 2, "size": 2500, "unit": "g"}
-                ),
+                self.got(quantity=Quantity.packs_of(2, 2500, "g")),
             )
         )
         self.assertFalse(
             self.passes(
                 self.FIXTURE,
-                self.got(quantity={"kind": "amount", "amount": 500, "unit": "g"}),
+                self.got(quantity=Quantity.of_amount(500, "g")),
             )
         )
         self.assertFalse(
-            self.passes(
-                self.FIXTURE, self.got(quantity={"kind": "packs", "packs": 5000})
-            )
+            self.passes(self.FIXTURE, self.got(quantity=Quantity.of_packs(5000)))
         )
         self.assertFalse(self.passes(self.FIXTURE, self.got(quantity=None)))
 
@@ -375,7 +361,7 @@ class GraderTest(unittest.TestCase):
                 fixture,
                 self.got(
                     action="stock_count",
-                    quantity={"kind": "packs", "packs": 3},
+                    quantity=Quantity.of_packs(3),
                     **blank,
                 ),
             )
@@ -385,7 +371,7 @@ class GraderTest(unittest.TestCase):
                 fixture,
                 self.got(
                     action="stock_count",
-                    quantity={"kind": "amount", "amount": 3, "unit": "g"},
+                    quantity=Quantity.of_amount(3, "g"),
                     **blank,
                 ),
             )
@@ -399,8 +385,8 @@ class GraderTest(unittest.TestCase):
         packs = dict(
             self.FIXTURE, expect=[{"action": "bought", "item_id": "rice", "packs": 30}]
         )
-        bare = self.got(quantity={"kind": "packs", "packs": 30, "bare": True}, **blank)
-        named = self.got(quantity={"kind": "packs", "packs": 30}, **blank)
+        bare = self.got(quantity=Quantity.of_packs(30, bare=True), **blank)
+        named = self.got(quantity=Quantity.of_packs(30), **blank)
         self.assertEqual(
             [self.passes(counted, bare), self.passes(counted, named)], [True, False]
         )
@@ -434,7 +420,7 @@ class GraderTest(unittest.TestCase):
                 fixture,
                 self.got(
                     base_unit="piece",
-                    quantity={"kind": "amount", "amount": 600, "unit": "ml"},
+                    quantity=Quantity.of_amount(600, "ml"),
                     **entry,
                 ),
             )
@@ -444,12 +430,7 @@ class GraderTest(unittest.TestCase):
                 fixture,
                 self.got(
                     base_unit="piece",
-                    quantity={
-                        "kind": "packs_of",
-                        "packs": 1,
-                        "size": 600,
-                        "unit": None,
-                    },
+                    quantity=Quantity.packs_of(1, 600, None),
                     **entry,
                 ),
             )

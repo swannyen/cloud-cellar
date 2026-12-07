@@ -9,8 +9,8 @@ from unittest import mock
 
 from fakes import FakeTable
 
-import rates
-import store
+from ledger import rates
+from storage import store
 
 TODAY = date(2026, 11, 13)
 FETCHED = {

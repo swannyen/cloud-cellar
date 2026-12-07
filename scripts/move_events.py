@@ -24,11 +24,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# pylint: disable=wrong-import-position  # these need the path set first
 import live_table  # noqa: E402  (also puts src/ on the path)
 
-import apply  # noqa: E402
-import replies  # noqa: E402
-import store  # noqa: E402
+from bot import replies  # noqa: E402
+from common.limits import MAX_SLUG  # noqa: E402
+from ledger import apply  # noqa: E402
+from storage import keys, store  # noqa: E402
 
 ITEM_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -51,7 +53,7 @@ def plan(source_id, target_id, text, name=None):
     entries = [
         event
         for event in store.list_events(source_id)
-        if wanted in (event.get("raw_text") or "").lower()
+        if wanted in (event.raw_text or "").lower()
     ]
     target = store.get_item(target_id)
     if target is not None:
@@ -60,11 +62,11 @@ def plan(source_id, target_id, text, name=None):
         raise MoveError(
             f'There is no item "{target_id}" yet. Give it a name with --name to create it.'
         )
-    if not ITEM_ID.fullmatch(target_id) or len(target_id) > apply.MAX_SLUG:
+    if not ITEM_ID.fullmatch(target_id) or len(target_id) > MAX_SLUG:
         raise MoveError(
             f'"{target_id}" can\'t be an item ID. Use lowercase words joined by hyphens, like hand-masks.'
         )
-    created_at = min((event["at"] for event in entries), default=None)
+    created_at = min((event.at for event in entries), default=None)
     target = {
         "item_id": target_id,
         "name": name,
@@ -82,14 +84,13 @@ def move(source_id, target_id, text, name=None):
         return source, target, entries, is_new
     if is_new:
         store.create_item(target)
-    source_pk = store.event_pk(source_id)
+    source_pk = keys.event_pk(source_id)
     for event in entries:
-        sk = event["sk"]
         # Written to the new item before it is removed from the old one, so a failure can't lose it.
-        store.put_event(target_id, sk, event)
-        store.delete_event(source_pk, sk)
+        store.put_event(target_id, event)
+        store.delete_event(source_pk, event.sk)
         _repoint_undo(target, event)
-        _drop_pending(source_pk, sk)
+        _drop_pending(source_pk, event.sk)
     apply.refresh_item(target)
     apply.refresh_item(source)  # an item left with no entries is removed
     return source, target, entries, is_new
@@ -97,19 +98,21 @@ def move(source_id, target_id, text, name=None):
 
 def _repoint_undo(target, event):
     """/undo has to find a recent entry where it lives now."""
-    user_id, sk = event.get("user_id"), event["sk"]
-    if user_id is not None and any(
-        recent["event_sk"] == sk for recent in store.list_recent_events(user_id)
+    if event.user_id is not None and any(
+        recent["event_sk"] == event.sk
+        for recent in store.list_recent_events(event.user_id)
     ):
-        apply.remember_for_undo(target, event, sk)
+        apply.remember_for_undo(target, event)
 
 
 def _drop_pending(source_pk, sk):
     """Buttons still showing under a moved entry would point at the old item: retire them."""
-    _, update_id, line = sk.rsplit("#", 2)
-    pending = store.get_pending(update_id, line)
-    if pending and pending.get("event_pk") == source_pk:
-        store.delete_pending(update_id, line)
+    key = keys.parse_event_sk(sk)
+    if key is None:
+        return
+    pending = store.get_pending(key.update_id, key.line)
+    if pending and pending.event_pk == source_pk:
+        store.delete_pending(key.update_id, key.line)
 
 
 def describe(item) -> str:
@@ -160,7 +163,7 @@ def main() -> int:
     )
     for event in entries:
         print(
-            f"  {event['sk'][:16]}  {replies.summary(target, event)}  <- {event.get('raw_text')!r}"
+            f"  {event.sk[:16]}  {replies.summary(target, event)}  <- {event.raw_text!r}"
         )
     if not entries:
         print(

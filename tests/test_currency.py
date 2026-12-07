@@ -5,7 +5,7 @@ import unittest.mock
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import currency
+from parsing import currency
 
 
 class ReadPriceTest(unittest.TestCase):

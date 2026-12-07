@@ -2,11 +2,13 @@
 
 from datetime import date, datetime
 
-import config
-import currency
-import model
-import pricing
-import structured
+from common import settings
+from common.actions import PRICED_ACTIONS, Action
+from common.problems import Problem
+from common.timeutil import SGT, parse_iso
+from ledger import model, pricing, rates
+from ledger.outcomes import Recorded, Rejected
+from parsing import currency
 
 HELP = """\
 Log one thing per line. Start the line with what happened:
@@ -106,6 +108,7 @@ NO_PRICE_HINT = (
 TOO_OLD_TO_CHANGE = "Too old to change — use /alias or /undo"
 ENTRY_WAS_UNDONE = "That entry was undone, so there is nothing to change."
 BUTTON_FAILED = "Sorry, that didn't work — please try again"
+ERROR_REPLY = "Sorry, I couldn't process that — please try again"
 
 _UNIT_NAMES = {
     "piece": "pieces",
@@ -127,68 +130,95 @@ _KEYWORDS = {"bought": "+", "used": "-", "stock_count": "have", "price_check": "
 LATEST_PRICES = 5
 
 
-def event_line(
-    item,
-    event,
-    created=False,
-    read_from=None,
-    missed=(),
-    verdict=None,
-    already_counted=False,
-    in_home=None,
-    untracked=None,
-) -> str:
-    """The one-line confirmation for a recorded event.
+def outcome_lines(outcomes) -> list:
+    """The reply lines for what became of a message's entries (ledger.outcomes), in order.
 
-    read_from is the sender's phrase when the item was a guess (a close spelling or
-    the AI's match). missed names what the AI gave that wasn't in the message.
-    verdict is pricing.verdict, for an entry with a price to compare, and in_home
-    pricing.home_comparison, for a foreign price with a base-currency value.
-    already_counted is for a purchase dated before a count or a run-out, which
-    is why it leaves the stock as it was. untracked is a currency the price was
-    in that isn't tracked, so the price was left out.
+    A date or expiry problem is said once, however many entries it stopped.
     """
-    text = describe(item, event, name_suffix=" (new item)" if created else "")
-    if (
-        event["action"] in ("finished", "opened_last")
-        and event.get("brand")
-        and item.get("stock_est")
-    ):
-        text += f", {quantity(item['stock_est'], item['base_unit'])} left"  # the other brands are still there
-    if event["action"] == "used" and item.get("stock_est") is not None:
-        # item is as it stands after the entry, so this is what the family should still find at home.
-        text += f", {_stock(item)} left" if item["stock_est"] else ", none left"
-    if event["action"] == "stock_count" and item.get("stock_est") not in (
-        None,
-        model.event_qty(event, item.get("pack_size")),
-    ):
-        # The count adds to the day's stocktake, or to what was there. Sizes differ in a stocktake, so no pack count.
-        text += f", {quantity(item['stock_est'], item['base_unit'])} in all"
-    tick = "" if event["action"] == "price_check" else "✓ "
-    notes = f' (Read "{read_from}" as {item["name"]}.)' if read_from else ""
-    notes += f" (Didn't catch the {' or '.join(missed)}.)" if missed else ""
-    notes += (
-        " (Stock stays the same: it was counted or ran out after that date.)"
-        if already_counted
-        else ""
-    )
-    notes += (
-        f" (I don't track {untracked} prices yet, so the price isn't recorded.)"
-        if untracked
-        else ""
-    )
-    code = pricing.event_currency(event)
+    lines = []
+    for outcome in outcomes:
+        if isinstance(outcome, Recorded):
+            lines.append(event_line(outcome))
+            continue
+        line = rejection_line(outcome)
+        once = outcome.problem in _SAID_ONCE
+        if line is not None and not (once and line in lines):
+            lines.append(line)
+    return lines
+
+
+# Free text has one date for the whole message, so its problem is on every entry.
+_SAID_ONCE = (Problem.BAD_DATE, Problem.FUTURE_DATE, Problem.BAD_EXPIRY)
+
+
+def rejection_line(rejected: Rejected):
+    """Why an entry wasn't recorded, or None to say nothing."""
+    return _REJECTION_LINES[rejected.problem](rejected)
+
+
+def _not_a_product(rejected):
+    # "have you eaten" is chat and gets no reply, but "+ ..." or "/add ..." was meant as an entry.
+    entry = rejected.entry
+    return not_a_product(entry.phrase) if entry.explicit else None
+
+
+# What to say for each Problem an entry can be rejected with (see ledger/apply.py).
+_REJECTION_LINES = {
+    Problem.BAD_DATE: lambda r: date_problem(r.entry.on, r.problem),
+    Problem.FUTURE_DATE: lambda r: date_problem(r.entry.on, r.problem),
+    Problem.BAD_EXPIRY: lambda r: EXPIRY_HINT,
+    Problem.LOOKUP_FAILED: lambda r: lookup_failed(r.entry.phrase),
+    Problem.NOT_A_PRODUCT: _not_a_product,
+    Problem.COUNT_UNREAD: lambda r: count_unread(r.item, r.entry, r.guessed),
+    Problem.NEED_PACK_SIZE: lambda r: ask_pack_size(r.item, r.entry, r.guessed),
+    Problem.UNCLEAR_COUNT: lambda r: ask_packs_or_units(r.item, r.entry, r.guessed),
+    Problem.WRONG_UNIT: lambda r: wrong_unit(r.item),
+}
+
+
+def event_line(recorded: Recorded) -> str:
+    """The one-line confirmation for a recorded event (see ledger.outcomes.Recorded)."""
+    item, event = recorded.item, recorded.event
+    text = describe(item, event, name_suffix=" (new item)" if recorded.created else "")
+    text += _left_after(item, event)
+    tick = "" if event.action == Action.PRICE_CHECK else "✓ "
+    notes = _guess_note(item, recorded.guessed)
+    if recorded.missed:
+        notes += f" (Didn't catch the {' or '.join(recorded.missed)}.)"
+    if recorded.already_counted:
+        notes += " (Stock stays the same: it was counted or ran out after that date.)"
+    if recorded.untracked:
+        notes += f" (I don't track {recorded.untracked} prices yet, so the price isn't recorded.)"
+    unit, code = item["base_unit"], pricing.event_currency(event)
     compared = [
-        price_verdict(verdict, item["base_unit"], code) if verdict else "",
-        home_line(in_home, item["base_unit"]) if in_home else "",
+        price_verdict(recorded.verdict, unit, code) if recorded.verdict else "",
+        home_line(recorded.in_home, unit) if recorded.in_home else "",
         (
             rate_line(event)
-            if event.get("total_price") and event["action"] in pricing.PRICED_ACTIONS
+            if event.total_price and event.action in PRICED_ACTIONS
             else ""
         ),
     ]
     compared = "".join(f" {part}" for part in compared if part)
     return f"{tick}{text}.{compared}{notes}"
+
+
+def _left_after(item, event) -> str:
+    """What is left after the entry, for the entries where that isn't obvious. item is as it stands after it."""
+    stock = item.get("stock_est")
+    if event.action in (Action.FINISHED, Action.OPENED_LAST) and event.brand and stock:
+        # The other brands are still there.
+        return f", {quantity(stock, item['base_unit'])} left"
+    if event.action == Action.USED and stock is not None:
+        # What the family should still find at home.
+        return f", {_stock(item)} left" if stock else ", none left"
+    if event.action == Action.STOCK_COUNT and stock not in (
+        None,
+        model.event_qty(event, item.get("pack_size")),
+    ):
+        # The count adds to the day's stocktake, or to what was there. Sizes differ in a stocktake, so no pack count.
+        return f", {quantity(stock, item['base_unit'])} in all"
+    return ""
 
 
 def describe(item, event, name_suffix="") -> str:
@@ -202,53 +232,35 @@ def summary(item, event) -> str:
     amount = _amount(event, item)
     code = pricing.event_currency(event)
     price = (
-        money(event["total_price"], code) + _in_home(event)
-        if event.get("total_price")
-        else ""
+        money(event.total_price, code) + _in_home(event) if event.total_price else ""
     )
-    store = f" at {event['store']}" if event.get("store") else ""
-    per_unit = (
-        unit_price(event["unit_price"], unit, code) if event.get("unit_price") else ""
-    )
-    action = event["action"]
+    store = f" at {event.store}" if event.store else ""
+    per_unit = unit_price(event.unit_price, unit, code) if event.unit_price else ""
+    action = event.action
     dated = _dated(event)
-    if action == "bought":
+    if action == Action.BOUGHT:
         text = "bought" + _join(amount, f"for {price}" if price else "") + store
-        return (
-            text
-            + (f" ({per_unit})" if per_unit else "")
-            + dated
-            + _described(event)
-            + _expires(event)
-        )
-    if action == "price_check":
+        per_unit = f" ({per_unit})" if per_unit else ""
+        return text + per_unit + dated + _described(event) + _expires(event)
+    if action == Action.PRICE_CHECK:
         text = price + (f" for {amount}" if amount else "")
-        return (
-            text
-            + (f" = {per_unit}" if per_unit else "")
-            + store
-            + dated
-            + ". Price noted"
-        )
-    if action == "stock_count":
-        if event.get("adds"):
+        per_unit = f" = {per_unit}" if per_unit else ""
+        return text + per_unit + store + dated + ". Price noted"
+    if action == Action.STOCK_COUNT:
+        if event.adds:
             text = f"added {amount} to the stock" if amount else "added to the stock"
         else:
             text = f"counted {amount} in stock" if amount else "noted as in stock"
         return text + dated + _described(event) + _expires(event)
-    named = (
-        f"{event['brand']} " if event.get("brand") else ""
-    )  # "Aesop marked finished": only that brand
-    if action == "opened_last":
-        return (
-            f"{named}marked as running low" + dated
-        )  # also used for "running low", not only "opened the last one"
-    if action == "used":
-        brand = (
-            f": {event['brand']}" if event.get("brand") else ""
-        )  # whose bottle it was
+    # "Aesop marked finished": only that brand.
+    named = f"{event.brand} " if event.brand else ""
+    if action == Action.OPENED_LAST:
+        # Also used for "running low", not only "opened the last one".
+        return f"{named}marked as running low" + dated
+    if action == Action.USED:
+        brand = f": {event.brand}" if event.brand else ""  # whose bottle it was
         return (f"used {amount}" if amount else "used some") + brand + dated
-    if action == "finished":
+    if action == Action.FINISHED:
         return f"{named}marked finished" + dated
     return "noted, still have plenty" + dated  # still_have
 
@@ -256,17 +268,17 @@ def summary(item, event) -> str:
 def _in_home(event) -> str:
     """ " ($5.70)" after a foreign price: the SGD price as written, or "≈" one at the day's rate."""
     if (
-        event.get("total_price_home") is None
-        or pricing.event_currency(event) == config.home_currency()
+        event.total_price_home is None
+        or pricing.event_currency(event) == settings.get().home_currency
     ):
         return ""
-    about = "" if event.get("fx_source") == "written" else "≈ "
-    return f" ({about}{money(event['total_price_home'])})"
+    about = "" if event.fx_source == rates.WRITTEN else "≈ "
+    return f" ({about}{money(event.total_price_home)})"
 
 
 def home_line(in_home, base_unit) -> str:
     """A foreign price's base-currency value against the best base-currency price (PLAN.md §8.5)."""
-    home = config.home_currency()
+    home = settings.get().home_currency
     value = in_home["unit_price_home"]
     text = f"In {home}: {unit_price(value, base_unit)}"
     best = in_home["best"]
@@ -289,43 +301,39 @@ def home_line(in_home, base_unit) -> str:
 def rate_line(event) -> str:
     """Which rate put a foreign price into the base currency, or that none could. "" for a base-currency price."""
     code = pricing.event_currency(event)
-    if code == config.home_currency():
+    if code == settings.get().home_currency:
         return ""
-    if event.get("fx_to_home") is None:
+    if event.fx_to_home is None:
         return f"No {code} rate to hand, so this is compared in {code} only."
-    rate = currency.show_rate(code, event["fx_to_home"])
-    source = event.get("fx_source")
-    if source == "written":
+    rate = currency.show_rate(code, event.fx_to_home)
+    source = event.fx_source
+    if source == rates.WRITTEN:
         return f"Rate {rate}, from your two prices."
-    return f"Rate {rate} ({_day(date.fromisoformat(event['fx_date']))})."
+    return f"Rate {rate} ({_day(date.fromisoformat(event.fx_date))})."
 
 
 def _dated(event) -> str:
     """The day an entry dated in the past happened, spelled out so that a misread date is obvious."""
-    if not event.get("logged_at"):
+    if not event.logged_at:
         return ""
-    day = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).astimezone(
-        pricing.SGT
-    )
+    day = parse_iso(event.at).astimezone(SGT)
     return f" on {day:%a} {day.day} {day:%b %Y}"
 
 
 def _described(event) -> str:
     """ ": 半亩花田 pink" for a pack with a description, so the reply shows how it was read."""
-    if not event.get("description"):
+    if not event.description:
         return ""
-    return ": " + " ".join(filter(None, [event.get("brand"), event["description"]]))
+    return ": " + " ".join(filter(None, [event.brand, event.description]))
 
 
 def _expires(event) -> str:
     """ ", expires Jan 2028", or ", expired ..." for something past its date when it was logged."""
-    if not event.get("expires_on"):
+    if not event.expires_on:
         return ""
-    on = date.fromisoformat(event["expires_on"])
-    logged = datetime.fromisoformat(
-        (event.get("logged_at") or event["at"]).replace("Z", "+00:00")
-    )
-    return f", {'expired' if on < logged.astimezone(pricing.SGT).date() else 'expires'} {expiry_day(on)}"
+    on = date.fromisoformat(event.expires_on)
+    logged = parse_iso(event.logged_at or event.at).astimezone(SGT).date()
+    return f", {'expired' if on < logged else 'expires'} {expiry_day(on)}"
 
 
 def expiry_day(on) -> str:
@@ -334,7 +342,7 @@ def expiry_day(on) -> str:
 
 
 def use_next(item, batches, today) -> str:
-    """The /use reply: which lot to use next, by earliest expiry. batches is model.batches_left."""
+    """The /use reply: which lot to use next, by earliest expiry. batches is StockHistory.batches_left."""
     name = item["name"]
     if not batches:
         return (
@@ -393,11 +401,11 @@ def _example(item) -> str:
 
 def date_problem(on, problem) -> str:
     """Why a line wasn't recorded. on is the entry's date as read, and problem is what resolve_date made of it."""
-    if on == structured.BAD_DATE:
+    if on is Problem.BAD_DATE:
         return DATE_HINT
-    if problem == structured.FUTURE_DATE:
-        return f"{on['written']} hasn't happened yet, so that line isn't recorded. {DATE_FORMAT}"
-    return f"{on['written']} isn't a date, so that line isn't recorded. {DATE_FORMAT}"
+    if problem is Problem.FUTURE_DATE:
+        return f"{on.written} hasn't happened yet, so that line isn't recorded. {DATE_FORMAT}"
+    return f"{on.written} isn't a date, so that line isn't recorded. {DATE_FORMAT}"
 
 
 def price_verdict(verdict, base_unit, code=None) -> str:
@@ -406,7 +414,7 @@ def price_verdict(verdict, base_unit, code=None) -> str:
     A foreign price names its currency ("Typical MYR price"), since it is only set against prices in that currency.
     """
     kind = verdict["kind"]
-    foreign = code not in (None, config.home_currency())
+    foreign = code not in (None, settings.get().home_currency)
     named = f" {code}" if foreign else ""
     if kind == pricing.FIRST:
         return f"First{named} price recorded."
@@ -430,14 +438,14 @@ def price_verdict(verdict, base_unit, code=None) -> str:
 
 
 def price_book(item, by_currency, cheapest=None) -> str:
-    """The /price reply. by_currency is [(currency, pricing.price_points in it)], the base currency first.
+    """The /price reply. by_currency is [(currency, PriceBook.points in it)], the base currency first.
 
     Each currency is listed on its own, since prices are only compared within
-    one. cheapest is pricing.cheapest_anywhere, shown when a foreign price has a
+    one. cheapest is PriceBook.cheapest_anywhere, shown when a foreign price has a
     base-currency value to compare by.
     """
     unit = item["base_unit"]
-    home = config.home_currency()
+    home = settings.get().home_currency
     by_currency = [(code, points) for code, points in by_currency if points]
     if not by_currency:
         return f"No prices for {item['name']} in the last 12 months."
@@ -489,7 +497,10 @@ def _price_line(point, base_unit, code=None) -> str:
 
 def _home_value(point, base_unit, code) -> str:
     """ " (≈ $0.10/100 g)" after a foreign price with a base-currency value; "" otherwise."""
-    if code in (None, config.home_currency()) or point.get("unit_price_home") is None:
+    if (
+        code in (None, settings.get().home_currency)
+        or point.get("unit_price_home") is None
+    ):
         return ""
     return f" (≈ {unit_price(point['unit_price_home'], base_unit)})"
 
@@ -504,14 +515,24 @@ def _day(day) -> str:
 
 
 def undone(item_name, what) -> str:
-    return f"Undid: {item_name}, {what}."
+    return f"Undid: {item_name}, {what}." if what else f"Undid: {item_name}."
+
+
+def partly_recorded(names) -> str:
+    """Sent when something failed after some of a message was already recorded: resending all of it would count those twice."""
+    recorded = ", ".join(dict.fromkeys(names))
+    return (
+        f"Sorry, something went wrong partway. I did record: {recorded}. "
+        "Check with /list before sending the rest again, so nothing is counted twice."
+    )
 
 
 def ask_pack_size(item, entry, read_from=None) -> str:
     """The question sent instead of guessing what a pack count means for an item with no pack size."""
     unit = item["base_unit"]
     size, word = _EXAMPLES[unit]
-    count = _number((entry["quantity"] or {}).get("packs", 1))
+    written = entry.quantity
+    count = _number(written.packs if written and written.packs is not None else 1)
     example = _resend(entry, f"{count}x{size}{word}")
     guess = _guess_note(item, read_from)
     if unit in _COUNT_UNITS:
@@ -528,7 +549,7 @@ def ask_pack_size(item, entry, read_from=None) -> str:
 def ask_packs_or_units(item, entry, read_from=None) -> str:
     """The question for a bare number in a sentence ("got 30 eggs"): that many, or that many packs?"""
     unit = item["base_unit"]
-    count = entry["quantity"]["packs"]
+    count = entry.quantity.packs
     example = _resend(entry, f"{_number(count)}{_EXAMPLES[unit][1]}")
     return (
         f"Is that {quantity(count, unit)} of {item['name']}, or {_packs(count)}? Resend like: {example} — "
@@ -548,21 +569,15 @@ def count_unread(item, entry, read_from=None) -> str:
 
 def _resend(entry, amount) -> str:
     """The sender's line in the format with the amount filled in, keeping the brand, prices and store."""
-    price = (
-        f" {money(entry['total_price'], entry.get('currency'))}"
-        if entry.get("total_price")
-        else ""
-    )
-    if entry.get("total_price") and entry.get("total_price_home"):
-        price += f" ({money(entry['total_price_home'])})"
-    store = f" @{entry['store']}" if entry.get("store") else ""
-    named = " ".join(filter(None, [entry.get("brand"), entry["phrase"]])).lower()
-    on = (
-        f" on {entry['on']['written']}" if entry.get("on") else ""
-    )  # or it would be logged as today
-    keyword = (
-        "+" if entry.get("adds") else _KEYWORDS.get(entry["action"], "+")
-    )  # "+" adds; "have" would replace
+    price = f" {money(entry.total_price, entry.currency)}" if entry.total_price else ""
+    if entry.total_price and entry.total_price_home:
+        price += f" ({money(entry.total_price_home)})"
+    store = f" @{entry.store}" if entry.store else ""
+    named = " ".join(filter(None, [entry.brand, entry.phrase])).lower()
+    # The date, or it would be logged as today.
+    on = f" on {entry.on.written}" if entry.on else ""
+    # "+" adds; "have" would replace.
+    keyword = "+" if entry.adds else _KEYWORDS.get(entry.action, "+")
     return f"{keyword} {named} {amount}{price}{store}{on}"
 
 
@@ -804,7 +819,7 @@ def cellar(items) -> str:
 
 
 def item_detail(item, by_brand) -> str:
-    """The /list <item> reply. by_brand is model.brands_left: (brand or None, amount) for what should be at home."""
+    """The /list <item> reply. by_brand is StockHistory.brands_left: (brand or None, amount) for what should be at home."""
     unit = item["base_unit"]
     stock, status = item.get("stock_est"), item.get("status")
     if stock:
@@ -874,7 +889,7 @@ def unit_price(value, base_unit, code=None) -> str:
 def _amount(event, item) -> str:
     """How much, with the base-unit total: "2 pieces", "2 packs × 10 rolls (20 rolls)", "1 pack of 5 kg"."""
     unit = item["base_unit"]
-    packs = event.get("packs")
+    packs = event.packs
     total = model.event_qty(event, item.get("pack_size"))
     if total is None:
         return _packs(packs) if packs else ""
@@ -909,7 +924,7 @@ def untracked_currency(code) -> str:
 
 def _currency_examples() -> str:
     """ "SGD ($12.90), MYR (RM12.90), USD (US$12.90) or CNY (¥12.90)": the base currency first."""
-    home = config.home_currency()
+    home = settings.get().home_currency
     codes = [home] + [code for code in currency.CURRENCIES if code != home]
     named = [f"{code} ({money(12.90, code)})" for code in codes]
     return ", ".join(named[:-1]) + " or " + named[-1]

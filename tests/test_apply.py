@@ -4,22 +4,22 @@ Messages go through the real format parser and matcher; only the AI calls are fa
 """
 
 import unittest
+from dataclasses import asdict
 from datetime import date
 from unittest import mock
 
-from fakes import FakeTable, entries, no_ai
+from fakes import MEI, FakeTable, entries, no_ai, put_event
 
-import ai
-import apply
-import claude_api
-import model
-import pricing
-import rates
-import replies
-import store
-import structured
+from ai import calls, claude_api, grounding
+from bot import buttons, replies
+from common import limits, timeutil
+from common.problems import Problem
+from ledger import apply
+from ledger import items as item_rules
+from ledger import model, pricing, rates
+from parsing import structured
+from storage import store
 
-MEI = {"id": 42, "name": "Mei"}
 AT = "2026-10-09T10:00:00Z"
 ASK_FACE_MASKS = (
     "How many in each pack of Face masks? Resend like: + face masks 2x5pcs $1.96 — "
@@ -32,7 +32,7 @@ class ApplyTestCase(unittest.TestCase):
         self.table = FakeTable()
         patches = [
             mock.patch.object(store, "_table", self.table),
-            mock.patch.object(ai, "match_item", side_effect=no_ai),
+            mock.patch.object(calls, "match_item", side_effect=no_ai),
             mock.patch.object(apply.logger, "exception"),  # keep expected errors quiet
         ]
         started = [patch.start() for patch in patches]
@@ -51,13 +51,19 @@ class ApplyTestCase(unittest.TestCase):
         )
 
     def apply(self, entry_list, update_id=1, at=AT, sender=MEI, brands=()):
-        return apply.apply_entries(
+        """Apply entries and return (reply lines, counts, button rows), as the bot would send them."""
+        applied = apply.apply_entries(
             entry_list,
             items=store.list_items(),
             brands=brands,
             sender=sender,
             update_id=update_id,
             at=at,
+        )
+        return (
+            replies.outcome_lines(applied.outcomes),
+            dict(applied.counts),
+            buttons.confirm_rows(applied, update_id),
         )
 
     def lines(self, text, **kwargs):
@@ -66,13 +72,13 @@ class ApplyTestCase(unittest.TestCase):
     def said(self, text, *events, update_id=1):
         """Apply free text as the fallback would have read it. events are what the model returned."""
         return self.apply(
-            ai.ground_free_text([free_event(**event) for event in events], text),
+            grounding.ground_free_text([free_event(**event) for event in events], text),
             update_id=update_id,
         )
 
     def ai_says(self, item_id=None, name="", base_unit="piece"):
         self.match_item.side_effect = None
-        self.match_item.return_value = ai.ItemMatch(item_id, name, base_unit)
+        self.match_item.return_value = calls.ItemMatch(item_id, name, base_unit)
 
     def add_item(self, item_id, name, base_unit, aliases=(), **fields):
         store.create_item(
@@ -100,19 +106,10 @@ class ApplyTestCase(unittest.TestCase):
 
 
 def free_event(**fields):
-    """An event shaped like ai.normalise_free_text() output."""
-    event = {
-        "action": "bought",
-        "item_id": None,
-        "item_name": "Toilet paper",
-        "base_unit": "roll",
-        "quantity_text": None,
-        "total_price": None,
-        "store": None,
-        "brand": None,
-    }
+    """An event shaped like calls.normalise_free_text() output."""
+    event = {"action": "bought", "item_name": "Toilet paper", "base_unit": "roll"}
     event.update(fields)
-    return event
+    return calls.FreeTextEvent(**event)
 
 
 class AcceptanceTest(ApplyTestCase):
@@ -123,14 +120,14 @@ class AcceptanceTest(ApplyTestCase):
         lines, counts, buttons = self.send("+ toilet paper 2x10 $12.90 @fairprice")
         (event,) = self.events("toilet-paper")
         self.assertEqual(
-            (event["action"], event["qty"], event["packs"], event["units_per_pack"]),
+            (event.action, event.qty, event.packs, event.units_per_pack),
             ("bought", 20, 2, 10),
         )
         self.assertEqual(
-            (event["store"], event["currency"], event["parse_path"]),
+            (event.store, event.currency, event.parse_path),
             ("FairPrice", "SGD", "structured"),
         )
-        self.assertAlmostEqual(event["unit_price"], 0.645)
+        self.assertAlmostEqual(event.unit_price, 0.645)
         self.assertEqual(
             lines,
             [
@@ -147,9 +144,7 @@ class AcceptanceTest(ApplyTestCase):
                 "✓ Toilet paper: bought 2 packs × 10 rolls (20 rolls) for $12.90 ($0.65/roll). 🔥 As good as your best: $0.65/roll at FairPrice."
             ],
         )
-        self.assertEqual(
-            [event["qty"] for event in self.events("toilet-paper")], [20, 20]
-        )
+        self.assertEqual([event.qty for event in self.events("toilet-paper")], [20, 20])
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 40)
         self.match_item.assert_not_called()
 
@@ -162,8 +157,8 @@ class AcceptanceTest(ApplyTestCase):
             ],
         )
         (event,) = self.events("face-masks")
-        self.assertEqual((event["qty"], event["unit_price"]), (2, 0.98))
-        self.assertNotIn("packs", event)
+        self.assertEqual((event.qty, event.unit_price), (2, 0.98))
+        self.assertIsNone(event.packs)
 
     def test_a_pack_count_without_a_pack_size_records_nothing_and_asks(self):
         self.add_face_masks()
@@ -229,10 +224,10 @@ class AcceptanceTest(ApplyTestCase):
             [[("Same item", "m:same:7:0"), ("New item: Loo roll", "m:new:7:0")]],
         )
         self.assertEqual(counts, {"lines_structured": 1, "ai_match_calls": 1})
-        self.assertEqual(self.events("toilet-paper")[0]["parse_path"], "ai_match")
+        self.assertEqual(self.events("toilet-paper")[0].parse_path, "ai_match")
         # Recorded straight away, but the name isn't learned until someone confirms it.
         self.assertEqual(store.get_item("toilet-paper")["aliases"], [])
-        self.assertEqual(store.get_pending("7", "0")["phrase"], "loo roll")
+        self.assertEqual(store.get_pending("7", "0").phrase, "loo roll")
 
         apply.confirm_same(store.get_pending("7", "0"))
         self.match_item.side_effect = no_ai
@@ -291,7 +286,7 @@ class AcceptanceTest(ApplyTestCase):
         )
         self.assertEqual(buttons, [])
         self.assertEqual(self.events("face-masks"), [])
-        self.assertEqual(self.events("hand-masks")[0]["store"], "Taobao")
+        self.assertEqual(self.events("hand-masks")[0].store, "Taobao")
 
     def test_facial_masks_are_not_face_masks(self):
         # Skincare masks and the masks worn over the nose and mouth are different products.
@@ -333,7 +328,7 @@ class AcceptanceTest(ApplyTestCase):
         )
         (event,) = self.events("hand-masks")
         self.assertEqual(
-            (event["qty"], event["store"], event["total_price"]), (10, "Taobao", 1.45)
+            (event.qty, event.store, event.total_price), (10, "Taobao", 1.45)
         )
         self.assertEqual(store.get_item("hand-masks")["stock_est"], 10)
         # Face masks had no other entry, so nothing of the wrong guess is left on it.
@@ -365,10 +360,8 @@ class UsedTest(ApplyTestCase):
         item = store.get_item("pocket-tissues")
         self.assertEqual((item["status"], item["stock_est"]), ("ok", 540))
         event = self.events("pocket-tissues")[-1]
-        self.assertEqual(
-            (event["action"], event["qty"], event["packs"]), ("used", 540, 90)
-        )
-        self.assertNotIn("unit_price", event)
+        self.assertEqual((event.action, event.qty, event.packs), ("used", 540, 90))
+        self.assertIsNone(event.unit_price)
         self.match_item.assert_not_called()
 
     def test_single_pieces_and_the_minus_sign_work_the_same_way(self):
@@ -455,25 +448,25 @@ class RecordTest(ApplyTestCase):
         self.assertEqual(second[1], f"{AT}#77#1")
         event = store.get_event(pk, sk)
         self.assertEqual(
-            (event["user_id"], event["user_name"], event["source"]), (42, "Mei", "chat")
+            (event.user_id, event.user_name, event.source), (42, "Mei", "chat")
         )
-        self.assertEqual((event["at"], event["currency"]), (AT, "SGD"))
-        self.assertEqual(event["raw_text"], line)  # the line, not the whole message
+        self.assertEqual((event.at, event.currency), (AT, "SGD"))
+        self.assertEqual(event.raw_text, line)  # the line, not the whole message
 
     def test_the_whole_message_is_kept_up_to_the_longest_telegram_allows(self):
         self.add_toilet_paper(pack_size=10, pack_size_set_at=AT)
         self.send("+ toilet paper @" + "x" * 500)
-        self.assertEqual(len(self.events("toilet-paper")[0]["raw_text"]), 516)
+        self.assertEqual(len(self.events("toilet-paper")[0].raw_text), 516)
         self.send("+ toilet paper @" + "x" * 5000, update_id=2)
-        self.assertEqual(len(self.events("toilet-paper")[1]["raw_text"]), 4096)
+        self.assertEqual(len(self.events("toilet-paper")[1].raw_text), 4096)
 
     def test_no_unit_price_without_a_price(self):
         self.add_toilet_paper()
         self.send("+ toilet paper 2x10")
         event = self.events("toilet-paper")[0]
-        self.assertNotIn("unit_price", event)
-        self.assertNotIn("total_price", event)
-        self.assertNotIn("store", event)
+        self.assertIsNone(event.unit_price)
+        self.assertIsNone(event.total_price)
+        self.assertIsNone(event.store)
 
     def test_each_event_is_remembered_for_undo(self):
         self.add_toilet_paper()
@@ -487,20 +480,16 @@ class RecordTest(ApplyTestCase):
             (recent[0]["event_pk"], recent[0]["event_sk"]),
             ("EVT#toilet-paper", f"{AT}#5#0"),
         )
+        # What the entry was is said when it is undone, from the event itself.
         self.assertEqual(
-            (recent[0]["item_name"], recent[0]["summary"]),
-            ("Toilet paper", "bought 2 packs × 10 rolls (20 rolls)"),
-        )
-        self.assertEqual(
-            (recent[1]["item_name"], recent[1]["summary"]), ("Rice", "marked finished")
+            [(record["item_name"], record["at"]) for record in recent],
+            [("Toilet paper", AT), ("Rice", AT)],
         )
 
     def test_two_events_for_one_item_in_one_message_are_both_kept(self):
         self.add_toilet_paper()
         self.send("+ toilet paper 2x10 @fairprice\n+ toilet paper 1 @giant")
-        self.assertEqual(
-            [event["qty"] for event in self.events("toilet-paper")], [20, 10]
-        )
+        self.assertEqual([event.qty for event in self.events("toilet-paper")], [20, 10])
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 30)
 
     def test_cached_state_is_replayed_from_all_events(self):
@@ -532,7 +521,7 @@ class PackSizeTest(ApplyTestCase):
         self.send("+ toilet paper 1x12", update_id=2, at="2026-10-05T00:00:00Z")
         self.assertEqual(store.get_item("toilet-paper")["pack_size"], 12)
         self.send("+ toilet paper 2", update_id=3, at="2026-10-06T00:00:00Z")
-        self.assertEqual(self.events("toilet-paper")[-1]["qty"], 24)
+        self.assertEqual(self.events("toilet-paper")[-1].qty, 24)
 
     def test_a_size_set_by_hand_holds_until_a_newer_entry_gives_one(self):
         self.add_toilet_paper(pack_size=8, pack_size_set_at="2026-10-05T00:00:00Z")
@@ -581,7 +570,7 @@ class PackSizeTest(ApplyTestCase):
     def test_grams_and_millilitres_stand_in_for_each_other(self):
         self.add_item("laundry-detergent", "Laundry detergent", "g")
         self.send("+ laundry detergent 3L $9")
-        self.assertAlmostEqual(self.events("laundry-detergent")[0]["unit_price"], 0.003)
+        self.assertAlmostEqual(self.events("laundry-detergent")[0].unit_price, 0.003)
 
 
 class ItemResolutionTest(ApplyTestCase):
@@ -651,9 +640,9 @@ class ItemResolutionTest(ApplyTestCase):
         )
 
     def test_slug_is_capped_and_never_empty(self):
-        self.assertEqual(len(apply.slugify("extra " * 20)), 40)
-        self.assertFalse(apply.slugify("a" * 39 + " b").endswith("-"))
-        self.assertEqual(apply.slugify("酱油"), "item")
+        self.assertEqual(len(item_rules.slugify("extra " * 20)), 40)
+        self.assertFalse(item_rules.slugify("a" * 39 + " b").endswith("-"))
+        self.assertEqual(item_rules.slugify("酱油"), "item")
 
     def test_taken_slug_gets_a_number(self):
         self.add_item("soap", "Soap bars", "piece")
@@ -760,7 +749,7 @@ class ItemResolutionTest(ApplyTestCase):
             "+ super soft three ply quilted luxury bathroom tissue 1x10"
         )
         label = buttons[0][1][0]
-        self.assertLessEqual(len(label), len("New item: ") + apply.MAX_BUTTON_NAME)
+        self.assertLessEqual(len(label), len("New item: ") + limits.MAX_BUTTON_NAME)
         self.assertTrue(label.endswith("…"))
 
 
@@ -779,7 +768,7 @@ class BrandTest(ApplyTestCase):
             ],
         )
         self.assertEqual((counts, buttons), ({"lines_structured": 1}, []))
-        self.assertEqual(self.events("facial-masks")[0]["brand"], "kans")
+        self.assertEqual(self.events("facial-masks")[0].brand, "kans")
         item = store.get_item("facial-masks")
         self.assertEqual((item["aliases"], item["brands"]), ([], ["kans"]))
         self.match_item.assert_not_called()
@@ -815,9 +804,7 @@ class BrandTest(ApplyTestCase):
             "+ kans facial masks 2x5pcs $1.96 @Taobao", update_id=2, brands=["kans"]
         )
         (event,) = self.events("facial-masks")
-        self.assertEqual(
-            (event["qty"], event["brand"], event["store"]), (10, "kans", "Taobao")
-        )
+        self.assertEqual((event.qty, event.brand, event.store), (10, "kans", "Taobao"))
 
     def test_brand_then_an_unknown_name_asks_the_ai_about_the_name_only(self):
         self.add_face_masks()
@@ -825,7 +812,7 @@ class BrandTest(ApplyTestCase):
         lines, _, _ = self.send("+ kans sleeping mask 3pcs", brands=["kans"])
         self.assertEqual(self.match_item.call_args.args[0], "sleeping mask")
         self.assertEqual(lines, ["✓ Sleeping masks (new item): bought 3 pieces."])
-        self.assertEqual(self.events("sleeping-masks")[0]["brand"], "kans")
+        self.assertEqual(self.events("sleeping-masks")[0].brand, "kans")
         self.assertEqual(store.get_item("sleeping-masks")["aliases"], [])
 
     def test_a_guess_after_a_brand_names_the_phrase_without_the_brand(self):
@@ -851,10 +838,11 @@ class BrandTest(ApplyTestCase):
             )
         ]
         lines, _, buttons = self.apply(
-            ai.ground_free_text(events, "got 2 pcs Kans facial masks"), brands=["kans"]
+            grounding.ground_free_text(events, "got 2 pcs Kans facial masks"),
+            brands=["kans"],
         )
         self.assertEqual((lines, buttons), (["✓ Facial masks: bought 2 pieces."], []))
-        self.assertEqual(self.events("facial-masks")[0]["brand"], "kans")
+        self.assertEqual(self.events("facial-masks")[0].brand, "kans")
 
     def test_without_the_brand_being_known_the_first_word_stays(self):
         self.add_facial_masks()
@@ -881,7 +869,7 @@ class ConfirmationTest(ApplyTestCase):
         new = apply.split_into_new_item(pending)
         self.assertEqual(new["name"], "Bog roll")
         self.assertEqual(self.events("toilet-paper"), [])
-        self.assertEqual(self.events("bog-roll")[0]["qty"], 20)
+        self.assertEqual(self.events("bog-roll")[0].qty, 20)
         (recent,) = store.list_recent_events(42)
         self.assertEqual(
             (recent["event_pk"], recent["item_name"]), ("EVT#bog-roll", "Bog roll")
@@ -907,7 +895,7 @@ class ConfirmationTest(ApplyTestCase):
 
     def test_entry_undone_before_the_tap_is_reported(self):
         pending = self.guess()
-        store.delete_event(pending["event_pk"], pending["event_sk"])
+        store.delete_event(pending.event_pk, pending.event_sk)
         self.assertIsNone(apply.split_into_new_item(pending))
 
 
@@ -945,13 +933,13 @@ class FreeTextTest(ApplyTestCase):
         first, second = self.events("toilet-paper")
         differ = {"sk", "raw_text", "parse_path"}
         self.assertEqual(
-            {k: v for k, v in first.items() if k not in differ},
-            {k: v for k, v in second.items() if k not in differ},
+            {k: v for k, v in asdict(first).items() if k not in differ},
+            {k: v for k, v in asdict(second).items() if k not in differ},
         )
         self.assertEqual(
-            (first["parse_path"], second["parse_path"]), ("ai_full", "structured")
+            (first.parse_path, second.parse_path), ("ai_full", "structured")
         )
-        self.assertEqual(first["raw_text"], self.SAID)
+        self.assertEqual(first.raw_text, self.SAID)
 
     def test_new_wording_for_a_known_item_is_a_guess_to_confirm(self):
         self.add_toilet_paper()
@@ -1007,7 +995,7 @@ class FreeTextTest(ApplyTestCase):
         self.assertEqual((lines, buttons), (["✓ Dishwashing liquid: bought 1 L."], []))
         item = store.get_item("dish-soap")
         self.assertEqual((item["aliases"], item["brands"]), ([], ["Mama Lemon"]))
-        self.assertEqual(self.events("dish-soap")[0]["brand"], "Mama Lemon")
+        self.assertEqual(self.events("dish-soap")[0].brand, "Mama Lemon")
 
     def test_new_item_takes_the_models_unit_when_none_is_written(self):
         lines, _, _ = self.said(
@@ -1035,7 +1023,7 @@ class FreeTextTest(ApplyTestCase):
                 "✓ Facial masks: bought 5 pieces for $1.86 ($0.37/piece). First price recorded. (Didn't catch the store.)"
             ],
         )
-        self.assertNotIn("store", self.events("facial-masks")[0])
+        self.assertIsNone(self.events("facial-masks")[0].store)
 
     def test_quantity_the_model_made_up_falls_back_to_asking(self):
         self.add_face_masks()
@@ -1138,7 +1126,7 @@ class FreeTextTest(ApplyTestCase):
 
     def test_format_and_free_text_entries_in_one_message_get_their_own_keys(self):
         self.add_toilet_paper()
-        both = entries("+ toilet paper 2x10") + ai.ground_free_text(
+        both = entries("+ toilet paper 2x10") + grounding.ground_free_text(
             [
                 free_event(
                     item_id="toilet-paper",
@@ -1160,28 +1148,28 @@ class AliasTest(ApplyTestCase):
             "item_id": "rice",
             "name": "Rice",
             "base_unit": "g",
-            "aliases": [f"name {n}" for n in range(apply.MAX_ALIASES)],
+            "aliases": [f"name {n}" for n in range(limits.MAX_ALIASES)],
         }
-        self.assertFalse(apply.learn_alias(item, "nasi"))
+        self.assertFalse(item_rules.learn_alias(item, "nasi"))
         item["aliases"] = []
-        self.assertFalse(apply.learn_alias(item, "very " * 10 + "long grain rice"))
-        self.assertFalse(apply.learn_alias(item, "Rice"))
-        self.assertTrue(apply.learn_alias(item, "Nasi!"))
+        self.assertFalse(item_rules.learn_alias(item, "very " * 10 + "long grain rice"))
+        self.assertFalse(item_rules.learn_alias(item, "Rice"))
+        self.assertTrue(item_rules.learn_alias(item, "Nasi!"))
         self.assertEqual(item["aliases"], ["nasi"])
 
 
 class TimeTest(unittest.TestCase):
     def test_iso_and_epoch_round_trip(self):
-        self.assertEqual(apply.iso_utc(1791555000), "2026-10-09T14:10:00Z")
-        self.assertEqual(apply.epoch("2026-10-09T14:10:00Z"), 1791555000)
+        self.assertEqual(timeutil.iso_utc(1791555000), "2026-10-09T14:10:00Z")
+        self.assertEqual(timeutil.epoch("2026-10-09T14:10:00Z"), 1791555000)
 
     def test_month_key_is_in_singapore_time(self):
         # 2026-10-31 16:30 UTC is already 1 November in Singapore.
         self.assertEqual(
-            apply.month_key(apply.epoch("2026-10-31T16:30:00Z")), "2026-11"
+            timeutil.month_key(timeutil.epoch("2026-10-31T16:30:00Z")), "2026-11"
         )
         self.assertEqual(
-            apply.month_key(apply.epoch("2026-10-31T15:30:00Z")), "2026-10"
+            timeutil.month_key(timeutil.epoch("2026-10-31T15:30:00Z")), "2026-10"
         )
 
 
@@ -1249,13 +1237,11 @@ class PriceVerdictTest(ApplyTestCase):
     def test_identical_purchases_on_one_day_are_both_true_logs(self):
         self.send("+ toilet paper 2x10 $12.90 @fairprice", update_id=1)
         self.send("+ toilet paper 2x10 $12.90 @fairprice", update_id=2)
-        self.assertEqual(
-            [event["qty"] for event in self.events("toilet-paper")], [20, 20]
-        )
+        self.assertEqual([event.qty for event in self.events("toilet-paper")], [20, 20])
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 40)
 
     def test_an_old_entry_with_no_currency_counts_as_sgd(self):
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-10-08T10:00:00Z#1#0",
             {
@@ -1272,7 +1258,7 @@ class PriceVerdictTest(ApplyTestCase):
         self.assertIn("Best seen: $0.50/roll at Giant.", lines[0])
 
     def test_a_price_logged_in_another_currency_is_not_compared(self):
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-10-08T10:00:00Z#1#0",
             {
@@ -1323,7 +1309,7 @@ class CurrencyEntryTest(ApplyTestCase):
         (event,) = self.events("rice")
         self.assertEqual(
             {
-                key: event.get(key)
+                key: getattr(event, key)
                 for key in (
                     "total_price",
                     "unit_price",
@@ -1364,7 +1350,7 @@ class CurrencyEntryTest(ApplyTestCase):
         self.send("+ rice 5kg ¥40 @taobao", update_id=2)
         self.assertEqual(self.fetch.call_count, 1)
         self.assertEqual(
-            [event["fx_to_home"] for event in self.events("rice")],
+            [event.fx_to_home for event in self.events("rice")],
             [0.31502, 0.31502, 0.192675],
         )
 
@@ -1373,13 +1359,13 @@ class CurrencyEntryTest(ApplyTestCase):
         (event,) = self.events("rice")
         self.assertEqual(
             (
-                event["total_price"],
-                event["currency"],
-                event["total_price_home"],
-                event["fx_to_home"],
-                event["fx_source"],
-                event["fx_date"],
-                event["unit_price_home"],
+                event.total_price,
+                event.currency,
+                event.total_price_home,
+                event.fx_to_home,
+                event.fx_source,
+                event.fx_date,
+                event.unit_price_home,
             ),
             (18, "MYR", 5.7, 0.316667, "written", "2026-10-09", 0.00114),
         )
@@ -1392,10 +1378,10 @@ class CurrencyEntryTest(ApplyTestCase):
         (event,) = self.events("rice")
         self.assertEqual(
             (
-                event["total_price"],
-                event["currency"],
-                event["total_price_home"],
-                event["fx_source"],
+                event.total_price,
+                event.currency,
+                event.total_price_home,
+                event.fx_source,
             ),
             (18, "MYR", 5.7, "written"),
         )
@@ -1435,7 +1421,7 @@ class CurrencyEntryTest(ApplyTestCase):
         self.fetch.return_value = {}
         lines = self.lines("+ rice 5kg RM18 @lotus")
         (event,) = self.events("rice")
-        self.assertEqual((event["currency"], event["total_price"]), ("MYR", 18))
+        self.assertEqual((event.currency, event.total_price), ("MYR", 18))
         for key in (
             "fx_to_home",
             "fx_date",
@@ -1443,7 +1429,7 @@ class CurrencyEntryTest(ApplyTestCase):
             "total_price_home",
             "unit_price_home",
         ):
-            self.assertNotIn(key, event)
+            self.assertIsNone(getattr(event, key))
         self.assertEqual(
             lines,
             [
@@ -1456,9 +1442,7 @@ class CurrencyEntryTest(ApplyTestCase):
         self.fetch.return_value = {"MYR": {"rate": 3.2091, "date": "2026-09-15"}}
         self.send("+ rice 5kg RM18 @lotus on 15/09/2026")
         (event,) = self.events("rice")
-        self.assertEqual(
-            (event["fx_to_home"], event["fx_date"]), (0.311614, "2026-09-15")
-        )
+        self.assertEqual((event.fx_to_home, event.fx_date), (0.311614, "2026-09-15"))
         self.fetch.assert_called_once_with(date(2026, 9, 15), date(2026, 10, 9))
 
     def test_every_entry_stores_the_base_currency_and_sgd_ones_need_no_rate(self):
@@ -1466,14 +1450,14 @@ class CurrencyEntryTest(ApplyTestCase):
         bought, used = self.events("rice")
         self.assertEqual(
             (
-                bought["currency"],
-                bought["home_currency"],
-                used["currency"],
-                used["home_currency"],
+                bought.currency,
+                bought.home_currency,
+                used.currency,
+                used.home_currency,
             ),
             ("SGD", "SGD", "SGD", "SGD"),
         )
-        self.assertNotIn("fx_to_home", bought)
+        self.assertIsNone(bought.fx_to_home)
         self.fetch.assert_not_called()
 
     def test_free_text_with_both_prices(self):
@@ -1494,10 +1478,10 @@ class CurrencyEntryTest(ApplyTestCase):
         (event,) = self.events("shampoo")
         self.assertEqual(
             (
-                event["currency"],
-                event["total_price"],
-                event["total_price_home"],
-                event["fx_source"],
+                event.currency,
+                event.total_price,
+                event.total_price_home,
+                event.fx_source,
             ),
             ("MYR", 25.9, 8.1, "written"),
         )
@@ -1520,7 +1504,7 @@ class CurrencyEntryTest(ApplyTestCase):
         )
         (event,) = self.events("rice")
         self.assertEqual(
-            (event.get("total_price"), event["currency"], event["qty"]),
+            (getattr(event, "total_price"), event.currency, event.qty),
             (None, "SGD", 5000),
         )
         self.assertEqual(
@@ -1543,8 +1527,8 @@ class DatedEntryTest(ApplyTestCase):
     def test_it_is_recorded_on_that_day_and_remembers_when_it_was_logged(self):
         lines = self.lines("+ toilet paper 2x10 $12.90 @fairprice on 15/09/2026")
         (event,) = self.events("toilet-paper")
-        self.assertEqual((event["at"], event["logged_at"]), (self.SEP_15, AT))
-        self.assertTrue(event["sk"].startswith(self.SEP_15))
+        self.assertEqual((event.at, event.logged_at), (self.SEP_15, AT))
+        self.assertTrue(event.sk.startswith(self.SEP_15))
         self.assertEqual(
             lines,
             [
@@ -1556,14 +1540,14 @@ class DatedEntryTest(ApplyTestCase):
     def test_with_no_date_it_is_recorded_when_it_was_sent(self):
         self.send("+ toilet paper 2x10")
         (event,) = self.events("toilet-paper")
-        self.assertEqual(event["at"], AT)
-        self.assertNotIn("logged_at", event)
+        self.assertEqual(event.at, AT)
+        self.assertIsNone(event.logged_at)
 
     def test_todays_date_is_no_different_from_no_date(self):
         lines = self.lines("+ toilet paper 2x10 on 9/10/2026")
         (event,) = self.events("toilet-paper")
-        self.assertEqual(event["at"], AT)
-        self.assertNotIn("logged_at", event)
+        self.assertEqual(event.at, AT)
+        self.assertIsNone(event.logged_at)
         self.assertEqual(
             lines, ["✓ Toilet paper: bought 2 packs × 10 rolls (20 rolls)."]
         )
@@ -1571,11 +1555,11 @@ class DatedEntryTest(ApplyTestCase):
     def test_today_is_the_day_in_singapore(self):
         late = "2026-10-09T18:00:00Z"  # already 2 am on 10 Oct there
         self.send("+ toilet paper 2x10 on 10/10/2026", at=late)
-        self.assertEqual(self.events("toilet-paper")[0]["at"], late)
+        self.assertEqual(self.events("toilet-paper")[0].at, late)
 
     def test_with_no_year_it_is_the_last_time_that_date_came_round(self):
         lines = self.lines("+ toilet paper 2x10 on 5/12")
-        self.assertEqual(self.events("toilet-paper")[0]["at"], "2025-12-05T04:00:00Z")
+        self.assertEqual(self.events("toilet-paper")[0].at, "2025-12-05T04:00:00Z")
         self.assertIn("on Fri 5 Dec 2025", lines[0])
 
     def test_a_date_to_come_is_not_recorded(self):
@@ -1616,14 +1600,12 @@ class DatedEntryTest(ApplyTestCase):
             "+ toilet paper 2x10 on 5/12/2026\n+ toilet paper 1x10 on 15/09/2026"
         )
         self.assertEqual(len(lines), 2)
-        self.assertEqual([event["qty"] for event in self.events("toilet-paper")], [10])
+        self.assertEqual([event.qty for event in self.events("toilet-paper")], [10])
 
     def test_older_entries_replay_in_date_order(self):
         self.send("+ toilet paper 1x10", update_id=1)
         self.send("+ toilet paper 2x10 on 15/09/2026", update_id=2)
-        self.assertEqual(
-            [event["qty"] for event in self.events("toilet-paper")], [20, 10]
-        )
+        self.assertEqual([event.qty for event in self.events("toilet-paper")], [20, 10])
 
     def test_an_old_purchase_adds_to_stock_when_nothing_came_after_it(self):
         lines = self.lines("+ toilet paper 2x10 on 15/09/2026")
@@ -1675,7 +1657,9 @@ class DatedEntryTest(ApplyTestCase):
     def test_two_receipts_with_one_price_on_different_days_are_two_prices(self):
         self.send("+ toilet paper 2x10 $12.90 @fairprice on 1/09/2026", update_id=1)
         self.send("+ toilet paper 2x10 $12.90 @fairprice on 8/09/2026", update_id=2)
-        points = pricing.price_points(self.events("toilet-paper"), apply.epoch(AT))
+        points = pricing.PriceBook(
+            self.events("toilet-paper"), timeutil.epoch(AT)
+        ).points()
         self.assertEqual(
             [(point["day"], point["entries"]) for point in points],
             [(date(2026, 9, 1), 1), (date(2026, 9, 8), 1)],
@@ -1684,7 +1668,9 @@ class DatedEntryTest(ApplyTestCase):
     def test_two_entries_for_one_receipt_date_are_one_price(self):
         self.send("+ toilet paper 2x10 $12.90 @fairprice on 1/09/2026", update_id=1)
         self.send("+ toilet paper 2x10 $12.90 @fairprice on 1/09/2026", update_id=2)
-        points = pricing.price_points(self.events("toilet-paper"), apply.epoch(AT))
+        points = pricing.PriceBook(
+            self.events("toilet-paper"), timeutil.epoch(AT)
+        ).points()
         self.assertEqual([point["entries"] for point in points], [2])
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 40)
 
@@ -1721,7 +1707,7 @@ class DatedEntryTest(ApplyTestCase):
             ),
         )
         (event,) = self.events("toilet-paper")
-        self.assertEqual((event["at"], event["logged_at"]), (self.SEP_15, AT))
+        self.assertEqual((event.at, event.logged_at), (self.SEP_15, AT))
         self.assertIn("on Tue 15 Sep 2026", lines[0])
 
     def test_free_text_with_an_unreadable_date_is_not_recorded_and_says_so_once(self):
@@ -1821,8 +1807,8 @@ class StocktakeTest(ApplyTestCase):
                 "✓ Hand wash: added 3 packs × 400 g (1.2 kg) to the stock, 2.8 kg in all."
             ],
         )
-        self.assertTrue(self.events("hand-wash")[-1]["adds"])
-        self.assertNotIn("adds", self.events("hand-wash")[0])
+        self.assertTrue(self.events("hand-wash")[-1].adds)
+        self.assertIsNone(self.events("hand-wash")[0].adds)
 
     def test_a_count_whose_quantity_cannot_be_read_is_not_recorded(self):
         self.said(
@@ -1881,7 +1867,7 @@ class StoreWrittenLastTest(ApplyTestCase):
             ],
         )
         self.assertEqual((counts, buttons), ({"lines_structured": 1}, []))
-        self.assertEqual(self.events("body-wash")[0]["store"], "Taobao")
+        self.assertEqual(self.events("body-wash")[0].store, "Taobao")
         self.assertEqual(store.get_item("body-wash")["aliases"], [])
         self.match_item.assert_not_called()
 
@@ -1900,16 +1886,16 @@ class ExpiryApplyTest(ApplyTestCase):
                 "✓ Toilet paper: counted 1 pack of 10 rolls in stock, expires 1 Dec 2027."
             ],
         )
-        self.assertEqual(self.events("toilet-paper")[0]["expires_on"], "2027-12-01")
+        self.assertEqual(self.events("toilet-paper")[0].expires_on, "2027-12-01")
 
     def test_a_purchase_already_past_its_date_is_still_recorded_and_said_so(self):
         (line,) = self.lines("+ toilet paper 1x10 $5 exp 1/9/2026")
         self.assertIn("($0.50/roll), expired 1 Sep 2026.", line)
-        self.assertEqual(self.events("toilet-paper")[0]["expires_on"], "2026-09-01")
+        self.assertEqual(self.events("toilet-paper")[0].expires_on, "2026-09-01")
 
     def test_a_date_with_no_year_goes_by_the_day_it_happened(self):
         self.send("have toilet paper 1x10 exp 5/1 on 15/09/2026")
-        self.assertEqual(self.events("toilet-paper")[0]["expires_on"], "2027-01-05")
+        self.assertEqual(self.events("toilet-paper")[0].expires_on, "2027-01-05")
 
     def test_an_expiry_that_is_not_a_date_records_nothing(self):
         lines, counts, _ = self.send("+ toilet paper 1x10 exp 31/02/2027")
@@ -1921,7 +1907,7 @@ class ExpiryApplyTest(ApplyTestCase):
     def test_only_purchases_and_counts_keep_one(self):
         self.send("have toilet paper 2x10")
         self.send("- toilet paper 1 exp 12/27", update_id=2)
-        self.assertNotIn("expires_on", self.events("toilet-paper")[1])
+        self.assertIsNone(self.events("toilet-paper")[1].expires_on)
 
     def test_free_text_with_an_expiry_that_cannot_be_read_is_still_recorded(self):
         lines, _, _ = self.said(
@@ -1940,7 +1926,7 @@ class ExpiryApplyTest(ApplyTestCase):
                 "✓ Toilet paper: counted 2 packs × 10 rolls (20 rolls) in stock. (Didn't catch the expiry.)"
             ],
         )
-        self.assertNotIn("expires_on", self.events("toilet-paper")[0])
+        self.assertIsNone(self.events("toilet-paper")[0].expires_on)
 
 
 class DescriptionApplyTest(ApplyTestCase):
@@ -1959,7 +1945,7 @@ class DescriptionApplyTest(ApplyTestCase):
             ],
         )
         (event,) = self.events("body-wash")
-        self.assertEqual((event["brand"], event["description"]), ("半亩花田", "pink"))
+        self.assertEqual((event.brand, event.description), ("半亩花田", "pink"))
 
     def test_from_free_text(self):
         self.said(
@@ -1973,14 +1959,12 @@ class DescriptionApplyTest(ApplyTestCase):
                 description="green tea fragrance",
             ),
         )
-        self.assertEqual(
-            self.events("body-wash")[0]["description"], "green tea fragrance"
-        )
+        self.assertEqual(self.events("body-wash")[0].description, "green tea fragrance")
 
     def test_only_on_what_is_at_home(self):
         self.send("have body wash 2x400ml")
         self.send("- body wash 1 (pink)", update_id=2)
-        self.assertNotIn("description", self.events("body-wash")[1])
+        self.assertIsNone(self.events("body-wash")[1].description)
 
 
 class FoundApplyTest(ApplyTestCase):
@@ -2006,12 +1990,12 @@ class FoundApplyTest(ApplyTestCase):
         )
         # A plain count on a later day would have replaced it all.
         self.assertEqual(store.get_item("hand-wash")["stock_est"], 3200)
-        self.assertNotIn("unit_price", self.events("hand-wash")[-1])
+        self.assertIsNone(self.events("hand-wash")[-1].unit_price)
 
     def test_bought_needs_its_price(self):
         self.add_toilet_paper(pack_size=10, pack_size_set_at=AT)
         self.assertEqual(
-            structured.parse_line("/bought toilet paper 2x10"), structured.NO_PRICE
+            structured.parse_line("/bought toilet paper 2x10"), Problem.NO_PRICE
         )
         self.assertEqual(
             self.lines("/bought toilet paper 2x10 $5"),
@@ -2021,7 +2005,7 @@ class FoundApplyTest(ApplyTestCase):
         )
         # The words, unlike the command, are as often chat as a log, so they keep working without one.
         self.assertEqual(
-            structured.parse_line("bought toilet paper 2x10")["action"], "bought"
+            structured.parse_line("bought toilet paper 2x10").action, "bought"
         )
 
 
@@ -2063,14 +2047,15 @@ class UsedOnePackTest(ApplyTestCase):
             ["✓ Hand wash: used 1 pack of 500 g: Aesop, 1.6 kg (4 packs) left."],
         )
         self.assertEqual(
-            model.brands_left(self.events("hand-wash"), 400), [("Lux", 1600)]
+            model.StockHistory(self.events("hand-wash"), 400).brands_left(),
+            [("Lux", 1600)],
         )
 
     def test_with_no_brand_it_is_the_one_to_use_next(self):
         self.lines("/used hand wash", update_id=2, brands=["Lux", "Aesop"])
         # The Lux bottles expire first, so one of them went.
         self.assertEqual(
-            model.brands_left(self.events("hand-wash"), 400),
+            model.StockHistory(self.events("hand-wash"), 400).brands_left(),
             [("Lux", 1200), ("Aesop", 500)],
         )
 
@@ -2085,6 +2070,32 @@ class UsedOnePackTest(ApplyTestCase):
         self.add_item("dish-soap", "Dish soap", "ml")
         (line,) = self.lines("/used dish soap", update_id=2)
         self.assertTrue(line.startswith("How much is in each pack of Dish soap?"), line)
+
+
+class ConcurrentChangeTest(ApplyTestCase):
+    """Two messages handled at the same moment must not undo each other's changes to an item."""
+
+    def test_recording_an_entry_keeps_an_alias_taught_meanwhile(self):
+        self.add_toilet_paper()
+        items = store.list_items()  # read before the alias is taught
+        store.add_alias(
+            "toilet-paper", "loo roll", limits.MAX_ALIASES
+        )  # someone's /alias
+        apply.apply_entries(
+            entries("+ toilet paper 2x10"), items=items, sender=MEI, update_id=1, at=AT
+        )
+        item = store.get_item("toilet-paper")
+        self.assertEqual((item["aliases"], item["stock_est"]), (["loo roll"], 20))
+
+    def test_a_confirmed_guess_keeps_an_alias_taught_meanwhile(self):
+        self.add_toilet_paper()
+        self.ai_says("toilet-paper")
+        self.send("+ bog roll 2x10", update_id=7)
+        store.add_alias("toilet-paper", "loo roll", limits.MAX_ALIASES)
+        apply.confirm_same(store.get_pending("7", "0"))
+        self.assertEqual(
+            store.get_item("toilet-paper")["aliases"], ["loo roll", "bog roll"]
+        )
 
 
 if __name__ == "__main__":

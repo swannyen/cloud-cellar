@@ -33,7 +33,7 @@ The design and the phase-by-phase build plan are in [PLAN.md](PLAN.md).
 - a foreign price can come with what it cost in SGD (`+ rice 5kg RM18 5.70 @lotus`, or `($5.70)`: the `$` is optional, as long as the SGD price has its cents). That SGD price is used as written. Otherwise the bot looks up the day's rate from Frankfurter when the entry is recorded, and only then: nothing fetches rates on a schedule. With no rate to be had, the entry is still recorded and compared in its own currency only,
 - a foreign price is judged against earlier prices in its own currency, then set against the best SGD price ("In SGD: $0.11/100 g, less than half your best SGD price"), and the reply says which rate was used,
 - `/price` lists each currency on its own, with SGD values, and the cheapest price anywhere. There is no command to see or set rates: to use the rate the card or money changer charged, write the SGD price beside the foreign one,
-- a price in a currency that isn't tracked (`JPY500`, `€4.50`) records nothing on a format line, and the reply says so. Adding a currency is a row in the `CURRENCIES` table in `src/currency.py`.
+- a price in a currency that isn't tracked (`JPY500`, `€4.50`) records nothing on a format line, and the reply says so. Adding a currency is a row in the `CURRENCIES` table in `src/parsing/currency.py`.
 
 Set `FREE_TEXT_AI` to `"off"` in [template.yaml](template.yaml) to stop the free-text calls: those lines then get a hint about the format instead. `/stats` shows how many lines needed AI this month.
 
@@ -79,6 +79,23 @@ AWS_PROFILE=household AWS_REGION=ap-southeast-2 python3 scripts/export_csv.py   
 
 Each backup is two files in `~/cloud-cellar-backups`: `cellar-<date-time>.csv`, one row per entry for a spreadsheet, and `.json`, every record as stored. The folder is outside the repo because the files hold the family's messages, and outside `~/Documents` because macOS doesn't let launchd jobs read or write there. For the same reason, the installer copies the export code to `~/Library/Application Support/cloud-cellar-backup`, so run it again after changing `scripts/export_csv.py` or `src/`. The log is `~/Library/Logs/cloud-cellar-backup.log`. Restoring from point-in-time recovery is in PLAN.md §7.4.
 
+## Code layout
+
+`src/` is what the Lambda runs (Python standard library plus boto3). `handler.py` is the entry point; the rest is in packages:
+
+| Folder | What is in it |
+| --- | --- |
+| `bot/` | What the bot does with an update: chat messages (`chat.py`), commands, button taps, and every reply text (`replies.py`) |
+| `parsing/` | Reading what people type, with no I/O: the line format (`structured.py`), quantities, dates and expiries, stores, prices and item names |
+| `ai/` | The two AI calls (`calls.py`), their prompts (`prompts.py`), keeping only what the message says (`grounding.py`), and the API client |
+| `ledger/` | Recording entries as events (`apply.py`, which says what became of each entry in `outcomes.py`), items, stock (`model.py`), prices and exchange rates |
+| `storage/` | The DynamoDB table: how records are keyed (`keys.py`, the only place key formats are written or read) and read and written (`store.py`) |
+| `common/` | Shared building blocks: settings, time and number helpers, size limits, the `Problem` and `Action` enums, and the dataclasses (`datatypes.py`) |
+
+Every setting comes from `common/settings.py`. A line that can't be recorded says why with a `Problem`, never with a string. An item is written whole only when it is created; after that only the attributes that change are updated, so two messages at once don't undo each other.
+
+Formatting is black (88 columns, `--target-version py313`) and isort (`--profile black`).
+
 ## Tests
 
 ```bash
@@ -97,7 +114,7 @@ export AWS_PROFILE=household AWS_REGION=ap-southeast-2
 python3 scripts/eval_freetext.py
 ```
 
-It grades what would be recorded, after anything the model gave that isn't written in the message has been dropped. It prints accuracy per field and lists every message it got wrong. The target is at least 90% of messages fully correct and no events on ordinary chatter. Add real messages from the group to the fixture file as you collect them, and rerun this after changing `FREE_TEXT_PROMPT` in `src/ai.py`.
+It grades what would be recorded, after anything the model gave that isn't written in the message has been dropped. It prints accuracy per field and lists every message it got wrong. The target is at least 90% of messages fully correct and no events on ordinary chatter. Add real messages from the group to the fixture file as you collect them, and rerun this after changing `FREE_TEXT_PROMPT` in `src/ai/prompts.py`.
 
 ## Secrets
 

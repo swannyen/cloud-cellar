@@ -40,19 +40,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# pylint: disable=wrong-import-position  # these need the path set first
 import live_table  # noqa: E402  (also puts src/ on the path)
 
-import config  # noqa: E402
-import pricing  # noqa: E402
-import store  # noqa: E402
+from common import settings, timeutil  # noqa: E402
+from storage import keys, store  # noqa: E402
 
 # Outside the repo, so deleting the repo folder doesn't take the backups with it, and outside ~/Documents,
 # which macOS doesn't let the scheduled job (launchd) read or write.
 DEFAULT_OUT = Path.home() / "cloud-cellar-backups"
-EVENT_PREFIX = "EVT#"
-EXPORT_NAME = re.compile(
-    r"cellar-(\d{4}-\d{2}-\d{2})-\d{4}"
-)  # the file name without .csv or .json
+# The file name without .csv or .json.
+EXPORT_NAME = re.compile(r"cellar-(\d{4}-\d{2}-\d{2})-\d{4}")
 
 # (column, where it comes from). Everything else an entry holds is in the JSON file.
 COLUMNS = (
@@ -67,14 +65,10 @@ COLUMNS = (
     ("total_price", "total_price"),
     ("unit_price", "unit_price"),
     ("currency", "currency"),  # empty on the first entries: read as SGD
-    (
-        "home_currency",
-        "home_currency",
-    ),  # the base currency it was logged under; empty before 13 Nov 2026: SGD
-    (
-        "total_price_home",
-        "total_price_home",
-    ),  # a foreign price in the base currency, as written or at the day's rate
+    # The base currency it was logged under; empty before 13 Nov 2026: SGD.
+    ("home_currency", "home_currency"),
+    # A foreign price in the base currency, as written or at the day's rate.
+    ("total_price_home", "total_price_home"),
     ("unit_price_home", "unit_price_home"),
     ("fx_to_home", "fx_to_home"),  # base-currency units for 1 unit of the currency
     ("fx_date", "fx_date"),
@@ -85,10 +79,8 @@ COLUMNS = (
     ("expires_on", "expires_on"),
     ("adds", "adds"),  # "yes" on a count that added to what was there
     ("who", "user_name"),
-    (
-        "logged_at",
-        "logged_at",
-    ),  # when the message was sent, only on an entry dated in the past
+    # When the message was sent, only on an entry dated in the past.
+    ("logged_at", "logged_at"),
     ("raw_text", "raw_text"),
     ("sk", "sk"),  # the entry's key, to find it in the JSON file
 )
@@ -101,19 +93,16 @@ class ExportError(Exception):
 
 def entry_rows(records) -> list:
     """One CSV row (a dict keyed by column) per entry, oldest first."""
-    items = {
-        record["sk"]: record for record in records if record["pk"] == store.ITEM_PK
-    }
+    items = {record["sk"]: record for record in records if record["pk"] == keys.ITEM_PK}
     entries = sorted(
-        (record for record in records if record["pk"].startswith(EVENT_PREFIX)),
+        (record for record in records if keys.is_event_pk(record["pk"])),
         key=_entry_order,
     )
     rows = []
     for entry in entries:
-        item_id = entry["pk"][len(EVENT_PREFIX) :]
-        item = items.get(
-            item_id, {}
-        )  # entries of an item whose record is gone still get a row
+        item_id = keys.item_id_of(entry["pk"])
+        # Entries of an item whose record is gone still get a row.
+        item = items.get(item_id, {})
         row = {
             "item": item.get("name", ""),
             "item_id": item_id,
@@ -128,13 +117,7 @@ def entry_rows(records) -> list:
 
 def _entry_order(entry):
     """By when it happened, then the lines of one message in the order they were written ("…#10" after "…#2")."""
-    message, _, line = entry["sk"].rpartition("#")
-    return (
-        entry.get("at") or "",
-        entry["pk"],
-        message,
-        int(line) if line.isdigit() else 0,
-    )
+    return (entry.get("at") or "", entry["pk"], *keys.event_order(entry["sk"]))
 
 
 def _cell(value, is_time=False) -> str:
@@ -145,8 +128,8 @@ def _cell(value, is_time=False) -> str:
     if is_time:
         try:
             return (
-                datetime.fromisoformat(value.replace("Z", "+00:00"))
-                .astimezone(pricing.SGT)
+                timeutil.parse_iso(value)
+                .astimezone(timeutil.SGT)
                 .strftime("%Y-%m-%d %H:%M:%S")
             )
         except (AttributeError, ValueError):
@@ -157,9 +140,8 @@ def _cell(value, is_time=False) -> str:
 
 
 def _json_default(value):
-    if isinstance(
-        value, (set, frozenset)
-    ):  # a DynamoDB set; the bot writes lists, but keep one if it is there
+    # A DynamoDB set: the bot writes lists, but keep one if it is there.
+    if isinstance(value, (set, frozenset)):
         return sorted(value)
     raise TypeError(f"can't write {type(value).__name__} to JSON")
 
@@ -171,7 +153,7 @@ def export(records, out_dir, now, table_name="") -> dict:
     {"csv", "json", "entries", "records", "rows_read", "records_read", "kinds"}.
     """
     out_dir = Path(out_dir).expanduser()
-    stem = f"cellar-{now.astimezone(pricing.SGT):%Y-%m-%d-%H%M}"
+    stem = f"cellar-{now.astimezone(timeutil.SGT):%Y-%m-%d-%H%M}"
     csv_path, json_path = out_dir / f"{stem}.csv", out_dir / f"{stem}.json"
     taken = [path.name for path in (csv_path, json_path) if path.exists()]
     if taken:
@@ -196,9 +178,10 @@ def export(records, out_dir, now, table_name="") -> dict:
             {
                 "table": table_name,
                 "exported_at": now.astimezone(timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
+                    timeutil.ISO_FORMAT
                 ),
-                "home_currency": config.home_currency(),  # what an entry with no currency is in
+                # What an entry with no currency is in.
+                "home_currency": settings.get().home_currency,
                 "record_count": len(ordered),
                 "records": ordered,
             },
@@ -216,9 +199,8 @@ def export(records, out_dir, now, table_name="") -> dict:
     complete = (rows_read, records_read) == (len(rows), len(records))
     if complete:
         csv_partial.rename(csv_path)
-        json_partial.rename(
-            json_path
-        )  # last, so a backup counts as made only once both files are there
+        # Last, so a backup counts as made only once both files are there.
+        json_partial.rename(json_path)
     return {
         "csv": csv_path if complete else csv_partial,
         "json": json_path if complete else json_partial,
@@ -227,9 +209,7 @@ def export(records, out_dir, now, table_name="") -> dict:
         "records": len(records),
         "rows_read": rows_read,
         "records_read": records_read,
-        "kinds": collections.Counter(
-            record["pk"].split("#", 1)[0] for record in records
-        ),
+        "kinds": collections.Counter(keys.kind_of(record["pk"]) for record in records),
     }
 
 
@@ -276,7 +256,7 @@ def main() -> int:
     options = args.parse_args()
 
     if options.if_due:
-        today = datetime.now(pricing.SGT).date()
+        today = datetime.now(timeutil.SGT).date()
         if not export_due(options.out, today):
             print(
                 f"Not due: {latest_export(options.out)} is a backup from {due_day(today):%-d %b %Y} or later."
@@ -284,7 +264,7 @@ def main() -> int:
             return 0
 
     live_table.use_live_table()
-    table_name = config.table_name()
+    table_name = settings.get().table_name
     records = store.all_records()
     try:
         result = export(records, options.out, datetime.now(timezone.utc), table_name)

@@ -8,8 +8,8 @@ from unittest import mock
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import claude_api
-import config
+from ai import claude_api
+from common import settings
 
 API_KEY = "sk-ant-test-key"
 SCHEMA = {
@@ -47,7 +47,7 @@ class ClaudeApiTest(unittest.TestCase):
         )  # each entry: a message dict to return, or an exception to raise
         self.requests = []
         patches = [
-            mock.patch.object(config, "secret", return_value=API_KEY),
+            mock.patch.object(settings, "secret", return_value=API_KEY),
             mock.patch.object(
                 claude_api.urllib.request, "urlopen", side_effect=self.urlopen
             ),

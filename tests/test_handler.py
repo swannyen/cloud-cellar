@@ -14,13 +14,12 @@ from unittest import mock
 
 from fakes import FakeTable, no_ai
 
-import ai
-import apply
-import claude_api
-import config
 import handler
-import replies
-import store
+from ai import calls, claude_api
+from bot import replies
+from common import settings, timeutil
+from ledger import apply
+from storage import store
 
 WEBHOOK_SECRET = "test-webhook-secret"
 GROUP_CHAT = -1001234567890
@@ -57,12 +56,12 @@ class HandlerTestCase(unittest.TestCase):
         patches = {
             "env": mock.patch.dict(os.environ, {"ALLOWED_CHAT_IDS": str(GROUP_CHAT)}),
             "secret": mock.patch.object(
-                config, "secret", side_effect=SECRETS.__getitem__
+                settings, "secret", side_effect=SECRETS.__getitem__
             ),
             "table": mock.patch.object(store, "_table", self.table),
             "send": mock.patch.object(handler.telegram_api, "send_message"),
-            "match_item": mock.patch.object(ai, "match_item", side_effect=no_ai),
-            "free_text": mock.patch.object(ai, "parse_free_text", side_effect=no_ai),
+            "match_item": mock.patch.object(calls, "match_item", side_effect=no_ai),
+            "free_text": mock.patch.object(calls, "parse_free_text", side_effect=no_ai),
             "log": mock.patch.object(
                 handler.logger, "exception"
             ),  # keep expected errors quiet
@@ -234,7 +233,7 @@ class CommandRouteTest(HandlerTestCase):
             self.replies()[0], 'Got it: "loo roll" now means Toilet paper.'
         )
         self.assertIn(
-            datetime.now(apply.SGT).strftime("%B %Y so far:"), self.replies()[1]
+            datetime.now(timeutil.SGT).strftime("%B %Y so far:"), self.replies()[1]
         )
 
     def test_unknown_command_gets_no_reply(self):
@@ -256,7 +255,7 @@ class CommandRouteTest(HandlerTestCase):
         )
         response = self.call(message_update())
         self.assertEqual(response["statusCode"], 200)
-        self.assertEqual(self.replies(), ["pong", handler.ERROR_REPLY])
+        self.assertEqual(self.replies(), ["pong", replies.ERROR_REPLY])
 
 
 class FormatRouteTest(HandlerTestCase):
@@ -264,6 +263,35 @@ class FormatRouteTest(HandlerTestCase):
         super().setUp()
         self.add_item("toilet-paper", "Toilet paper", "roll")
         self.add_item("dish-soap", "Dishwashing liquid", "ml", ["dish soap"])
+
+    def test_a_failure_after_part_of_a_message_is_recorded_says_what_was(self):
+        real_refresh = apply.refresh_item
+
+        def fails_on_dish_soap(item):
+            if item["item_id"] == "dish-soap":
+                raise RuntimeError("throttled")
+            return real_refresh(item)
+
+        with mock.patch.object(apply, "refresh_item", side_effect=fails_on_dish_soap):
+            response = self.call(
+                message_update(
+                    update_id=5,
+                    text="+ toilet paper 2x10 $12.90 @fairprice\n- dish soap",
+                )
+            )
+        self.assertEqual(response["statusCode"], 200)
+        # Both events were written before the failure, so "please try again" would count them twice.
+        self.assertEqual(
+            self.replies(),
+            [replies.partly_recorded(["Toilet paper", "Dishwashing liquid"])],
+        )
+        self.assertEqual(len(store.list_events("toilet-paper")), 1)
+        self.assertEqual(len(store.list_events("dish-soap")), 1)
+
+    def test_a_failure_before_anything_is_recorded_asks_to_try_again(self):
+        with mock.patch.object(store, "put_event", side_effect=RuntimeError("down")):
+            self.call(message_update(update_id=5, text="- dish soap"))
+        self.assertEqual(self.replies(), [replies.ERROR_REPLY])
 
     def test_entries_are_recorded_and_confirmed_in_one_reply_to_the_message(self):
         self.call(
@@ -283,9 +311,7 @@ class FormatRouteTest(HandlerTestCase):
 
     def test_event_time_is_when_the_message_was_sent(self):
         self.call(message_update(text="- dish soap", date=1791555000))
-        self.assertEqual(
-            store.list_events("dish-soap")[0]["at"], "2026-10-09T14:10:00Z"
-        )
+        self.assertEqual(store.list_events("dish-soap")[0].at, "2026-10-09T14:10:00Z")
 
     def test_stats_go_to_the_singapore_month_of_the_message(self):
         # 2026-10-31 16:30 UTC is already 1 November in Singapore.
@@ -321,7 +347,7 @@ class FormatRouteTest(HandlerTestCase):
 
     def test_guessed_match_is_sent_with_its_buttons(self):
         self.match_item.side_effect = None
-        self.match_item.return_value = ai.ItemMatch(
+        self.match_item.return_value = calls.ItemMatch(
             "toilet-paper", "Toilet paper", "roll"
         )
         self.call(message_update(update_id=8, text="+ loo roll 1x10 $6"))
@@ -372,7 +398,7 @@ class FormatRouteTest(HandlerTestCase):
         self,
     ):
         self.match_item.side_effect = None
-        self.match_item.return_value = ai.ItemMatch(None, "", "piece")
+        self.match_item.return_value = calls.ItemMatch(None, "", "piece")
         self.call(
             message_update(update_id=1, text="+ mama lemon 2x500ml $5\n- dish soap")
         )
@@ -396,7 +422,7 @@ class FormatRouteTest(HandlerTestCase):
         self.match_item.side_effect = claude_api.ClaudeError(
             "HTTP 529 overloaded_error"
         )
-        with mock.patch.object(handler.apply.logger, "exception"):
+        with mock.patch.object(apply.logger, "exception"):
             response = self.call(message_update(text="+ loo roll 2x10"))
         self.assertEqual(response["statusCode"], 200)
         self.send_message.assert_called_once_with(
@@ -456,10 +482,8 @@ class EntryCommandTest(HandlerTestCase):
             * 2,
         )
         events = store.list_events("toilet-paper")
-        self.assertEqual([event["qty"] for event in events], [20, 20, 20])
-        self.assertEqual(
-            events[1]["raw_text"], "/add toilet paper 2x10 $12.90 @fairprice"
-        )
+        self.assertEqual([event.qty for event in events], [20, 20, 20])
+        self.assertEqual(events[1].raw_text, "/add toilet paper 2x10 $12.90 @fairprice")
         self.assertEqual(self.stats(), {"lines_structured": 3})
         self.match_item.assert_not_called()
 
@@ -493,7 +517,7 @@ class EntryCommandTest(HandlerTestCase):
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 40)
         event = store.list_events("toilet-paper")[-1]
         self.assertEqual(
-            (event["action"], event["raw_text"]),
+            (event.action, event.raw_text),
             ("stock_count", "/stocktake toilet paper 4"),
         )
         # The same as the word it stands for.
@@ -560,7 +584,7 @@ class NoKeywordTest(HandlerTestCase):
         )
         (event,) = store.list_events("facial-masks")
         self.assertEqual(
-            (event["parse_path"], event["raw_text"]),
+            (event.parse_path, event.raw_text),
             ("structured", "facial masks 5 pcs 1.86 from taobao"),
         )
         self.assertEqual(self.stats(), {"lines_structured": 1})
@@ -571,14 +595,14 @@ class NoKeywordTest(HandlerTestCase):
         self.table.rows.clear()
         self.add_item("face-masks", "Face masks", "piece")
         self.parse_free_text.side_effect = None
-        self.parse_free_text.return_value = ai.Parsed([], None)
+        self.parse_free_text.return_value = calls.Parsed([], None)
         self.call(message_update(text="facial masks 5 pcs 1.86 from taobao"))
         self.parse_free_text.assert_called_once()
         self.assertEqual(self.table.keys("EVT#"), [])
 
     def test_unknown_item_goes_to_the_free_text_fallback_instead(self):
         self.parse_free_text.side_effect = None
-        self.parse_free_text.return_value = ai.Parsed([], None)
+        self.parse_free_text.return_value = calls.Parsed([], None)
         self.call(message_update(text="hand masks 10 pcs 1.45 from taobao"))
         self.parse_free_text.assert_called_once()
         self.match_item.assert_not_called()
@@ -592,12 +616,12 @@ class NoKeywordTest(HandlerTestCase):
                 "✓ Facial masks: bought 5 pieces for $1.86 at Taobao ($0.37/piece). First price recorded."
             ],
         )
-        self.assertEqual(store.list_events("facial-masks")[0]["brand"], "kans")
+        self.assertEqual(store.list_events("facial-masks")[0].brand, "kans")
         self.parse_free_text.assert_not_called()
 
     def test_known_item_without_a_price_is_not_assumed_to_be_a_purchase(self):
         self.parse_free_text.side_effect = None
-        self.parse_free_text.return_value = ai.Parsed([], None)
+        self.parse_free_text.return_value = calls.Parsed([], None)
         self.call(message_update(text="facial masks 5 pcs"))
         self.assertEqual(self.table.keys("EVT#"), [])
         self.parse_free_text.assert_called_once()
@@ -606,19 +630,14 @@ class NoKeywordTest(HandlerTestCase):
 def free_event(
     action="bought", item_id=None, item_name="Toilet paper", base_unit="roll", **fields
 ):
-    """An event shaped like ai.normalise_free_text() output."""
-    event = {
-        "action": action,
-        "item_id": item_id,
-        "item_name": item_name,
-        "base_unit": base_unit,
-        "quantity_text": None,
-        "total_price": None,
-        "store": None,
-        "brand": None,
-    }
-    event.update(fields)
-    return event
+    """An event shaped like calls.normalise_free_text() output."""
+    return calls.FreeTextEvent(
+        action=action,
+        item_id=item_id,
+        item_name=item_name,
+        base_unit=base_unit,
+        **fields,
+    )
 
 
 class FreeTextRouteTest(HandlerTestCase):
@@ -632,7 +651,7 @@ class FreeTextRouteTest(HandlerTestCase):
 
     def ai_reads(self, *events, clarify=None):
         self.parse_free_text.side_effect = None
-        self.parse_free_text.return_value = ai.Parsed(
+        self.parse_free_text.return_value = calls.Parsed(
             list(events), clarify, {"input_tokens": 1500, "output_tokens": 80}
         )
 
@@ -661,11 +680,11 @@ class FreeTextRouteTest(HandlerTestCase):
         )
         first, second = store.list_events("toilet-paper")
         self.assertEqual(
-            (first["parse_path"], second["parse_path"]), ("ai_full", "structured")
+            (first.parse_path, second.parse_path), ("ai_full", "structured")
         )
         self.assertEqual(
-            (first["qty"], first["unit_price"], first["store"]),
-            (second["qty"], second["unit_price"], second["store"]),
+            (first.qty, first.unit_price, first.store),
+            (second.qty, second.unit_price, second.store),
         )
         self.assertEqual(self.stats(), {"ai_full_calls": 1, "lines_structured": 1})
         self.match_item.assert_not_called()
@@ -690,7 +709,7 @@ class FreeTextRouteTest(HandlerTestCase):
         )
         self.call(message_update(text="I have 2 bottles of na hair conditioner"))
         (event,) = store.list_events("conditioner")
-        self.assertEqual((event["brand"], event["qty"]), ("na", 1000))
+        self.assertEqual((event.brand, event.qty), ("na", 1000))
         self.assertEqual(
             self.parse_free_text.call_args.args[4], []
         )  # taught brands; the item's are added in the prompt
@@ -726,7 +745,7 @@ class FreeTextRouteTest(HandlerTestCase):
                 "✓ Face masks: bought 5 pieces for $1.86 at Taobao ($0.37/piece). First price recorded."
             ],
         )
-        self.assertEqual(store.list_events("face-masks")[0]["store"], "Taobao")
+        self.assertEqual(store.list_events("face-masks")[0].store, "Taobao")
 
     def test_numbers_the_model_made_up_are_dropped_and_said(self):
         self.ai_reads(
@@ -833,7 +852,7 @@ class FreeTextRouteTest(HandlerTestCase):
                 )
             ],
         )
-        self.assertNotIn("total_price", store.list_events("toilet-paper")[0])
+        self.assertIsNone(store.list_events("toilet-paper")[0].total_price)
 
     def test_a_bare_number_in_a_sentence_is_asked_about_and_nothing_is_recorded(self):
         self.add_item(
@@ -914,10 +933,10 @@ class FreeTextRouteTest(HandlerTestCase):
             ("", True),
         ):
             with mock.patch.dict(os.environ, {"FREE_TEXT_AI": value}):
-                self.assertIs(config.free_text_ai(), expected)
+                self.assertIs(settings.get().free_text_ai, expected)
         with mock.patch.dict(os.environ):
             os.environ.pop("FREE_TEXT_AI", None)
-            self.assertTrue(config.free_text_ai())
+            self.assertTrue(settings.get().free_text_ai)
 
 
 class DateRouteTest(HandlerTestCase):
@@ -926,7 +945,7 @@ class DateRouteTest(HandlerTestCase):
     def setUp(self):
         super().setUp()
         self.add_item("toilet-paper", "Toilet paper", "roll", pack_size=10)
-        patch = mock.patch.object(handler.ai, "parse_free_text")
+        patch = mock.patch.object(calls, "parse_free_text")
         self.parse_free_text = patch.start()
         self.addCleanup(patch.stop)
 
@@ -938,7 +957,7 @@ class DateRouteTest(HandlerTestCase):
         )
         self.assertIn("on Tue 15 Sep 2026", self.replies()[0])
         self.assertEqual(
-            store.list_events("toilet-paper")[0]["at"], "2026-09-15T04:00:00Z"
+            store.list_events("toilet-paper")[0].at, "2026-09-15T04:00:00Z"
         )
         self.parse_free_text.assert_not_called()
 
@@ -961,12 +980,12 @@ class DateRouteTest(HandlerTestCase):
     def test_a_line_with_no_keyword_can_carry_a_date_with_no_ai_call(self):
         self.call(message_update(text="toilet paper 2x10 12.90 on 15/09/2026"))
         self.assertEqual(
-            store.list_events("toilet-paper")[0]["at"], "2026-09-15T04:00:00Z"
+            store.list_events("toilet-paper")[0].at, "2026-09-15T04:00:00Z"
         )
         self.parse_free_text.assert_not_called()
 
     def test_chat_that_mentions_a_date_stays_silent(self):
-        self.parse_free_text.return_value = ai.Parsed(
+        self.parse_free_text.return_value = calls.Parsed(
             [], None, {"input_tokens": 1, "output_tokens": 1}
         )
         self.call(message_update(text="see you on 15 sep"))
@@ -985,7 +1004,9 @@ class ButtonRouteTest(HandlerTestCase):
             self.addCleanup(patch.stop)
         self.add_item("face-masks", "Face masks", "piece")
         self.match_item.side_effect = None
-        self.match_item.return_value = ai.ItemMatch("face-masks", "Face masks", "piece")
+        self.match_item.return_value = calls.ItemMatch(
+            "face-masks", "Face masks", "piece"
+        )
         self.call(
             message_update(update_id=5, text="+ hand masks 10 pcs $1.45 from taobao")
         )
@@ -1017,7 +1038,7 @@ class ButtonRouteTest(HandlerTestCase):
         self.assertEqual(response["statusCode"], 200)
         self.answer.assert_called_once_with("cb1", "Made a new item: Hand masks")
         self.edit.assert_called_once_with(GROUP_CHAT, 77, [])
-        self.assertEqual(store.list_events("hand-masks")[0]["store"], "Taobao")
+        self.assertEqual(store.list_events("hand-masks")[0].store, "Taobao")
         self.assertEqual(store.list_events("face-masks"), [])
 
     def test_same_item_tap_then_the_phrase_needs_no_ai_and_no_buttons(self):
@@ -1049,6 +1070,22 @@ class ButtonRouteTest(HandlerTestCase):
             response = self.tap("m:new:5:0")
         self.assertEqual(response["statusCode"], 200)
         self.answer.assert_called_once_with("cb1", replies.BUTTON_FAILED)
+
+    def test_a_tap_that_fails_can_be_tapped_again(self):
+        with mock.patch.object(
+            handler.buttons.apply,
+            "split_into_new_item",
+            side_effect=RuntimeError("boom"),
+        ):
+            self.tap("m:new:5:0", update_id=6)
+        # The match is still waiting, so the "try again" in the answer is true.
+        self.assertIsNotNone(store.get_pending("5", "0"))
+        self.tap("m:new:5:0", update_id=7)
+        self.assertEqual(
+            self.answer.call_args.args, ("cb1", "Made a new item: Hand masks")
+        )
+        self.assertEqual(len(store.list_events("hand-masks")), 1)
+        self.assertIsNone(store.get_pending("5", "0"))
 
 
 class ChatterTest(HandlerTestCase):
@@ -1114,7 +1151,7 @@ class CurrencyHandlerTest(HandlerTestCase):
         super().setUp()
         self.add_item("rice", "Rice", "g")
         fetch = mock.patch.object(
-            handler.apply.rates,
+            apply.rates,
             "fetch_rates",
             return_value={"MYR": {"rate": 3.1744, "date": "2026-10-09"}},
         )
@@ -1145,7 +1182,7 @@ class CurrencyHandlerTest(HandlerTestCase):
         self.call(message_update(text="rice 5kg RM 18 @lotus"))
         (event,) = store.list_events("rice")
         self.assertEqual(
-            (event["currency"], event["total_price"], event["total_price_home"]),
+            (event.currency, event.total_price, event.total_price_home),
             ("MYR", 18, 5.67),
         )
         self.parse_free_text.assert_not_called()

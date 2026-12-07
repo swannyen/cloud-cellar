@@ -1,31 +1,41 @@
 """Message-format parsing tests (PLAN.md §5.1). Pure: no table, no AI."""
 
 import unittest
+from dataclasses import replace
 from datetime import date
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import structured
-from structured import NEED_PACK_SIZE, UNCLEAR_COUNT, UNREADABLE, WRONG_UNIT
+from common import limits
+from common.datatypes import Amount, Entry, Expiry, OnDate, Quantity
+from common.problems import Problem
+from parsing import dates
+from parsing import quantity as quantities
+from parsing import stores, structured
+
+NEED_PACK_SIZE = Problem.NEED_PACK_SIZE
+UNCLEAR_COUNT = Problem.UNCLEAR_COUNT
+UNREADABLE = Problem.UNREADABLE
+WRONG_UNIT = Problem.WRONG_UNIT
 
 DONKI = {"store_id": "don-don-donki", "name": "Don Don Donki", "aliases": ["donki"]}
 
 
 def amount(value, unit):
-    return {"kind": "amount", "amount": value, "unit": unit}
+    return Quantity.of_amount(value, unit)
 
 
 def packs(count):
-    return {"kind": "packs", "packs": count}
+    return Quantity.of_packs(count)
 
 
 def bare(count):
     """A number with no unit or pack word, as free text marks it."""
-    return {"kind": "packs", "packs": count, "bare": True}
+    return Quantity.of_packs(count, bare=True)
 
 
 def packs_of(count, size, unit=None):
-    return {"kind": "packs_of", "packs": count, "size": size, "unit": unit}
+    return Quantity.packs_of(count, size, unit)
 
 
 def entry(
@@ -40,30 +50,29 @@ def entry(
     currency=None,
     home_price=None,
 ):
-    """An expected entry. A price is SGD unless a currency is given; home_price is the SGD price written beside it."""
-    return {
-        "action": action,
-        "phrase": phrase,
-        "quantity": quantity,
-        "total_price": price,
-        "currency": (currency or "SGD") if price is not None else None,
-        "total_price_home": home_price,
-        "store": store,
-        "store_is_new": store_is_new,
-        "on": on,
-        "expiry": expiry,
-    }
+    """An expected entry. A price is SGD unless a currency is given; home_price is the SGD price written beside it.
+
+    on and expiry may be given as dicts of their fields.
+    """
+    return Entry(
+        action=action,
+        phrase=phrase,
+        quantity=quantity,
+        total_price=price,
+        currency=(currency or "SGD") if price is not None else None,
+        total_price_home=home_price,
+        store=store,
+        store_is_new=store_is_new,
+        on=OnDate(**on) if isinstance(on, dict) else on,
+        expiry=Expiry(**expiry) if isinstance(expiry, dict) else expiry,
+    )
 
 
 def read(line, **context):
-    """parse_line without the "raw" and "explicit" keys, to keep expectations short."""
+    """parse_line with "raw" and "explicit" blanked, to keep expectations short."""
     result = structured.parse_line(line, **context)
-    if isinstance(result, dict):
-        result = {
-            key: value
-            for key, value in result.items()
-            if key not in ("raw", "explicit")
-        }
+    if isinstance(result, Entry):
+        result = replace(result, raw="", explicit=False)
     return result
 
 
@@ -80,9 +89,7 @@ class KeywordTest(unittest.TestCase):
             for line in lines:
                 with self.subTest(line=line):
                     result = read(line)
-                    self.assertEqual(
-                        (result["action"], result["phrase"]), (action, "rice")
-                    )
+                    self.assertEqual((result.action, result.phrase), (action, "rice"))
 
     def test_symbol_can_touch_the_item(self):
         self.assertEqual(read("+rice"), entry("bought", "rice"))
@@ -125,9 +132,9 @@ class KeywordTest(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertFalse(structured.is_explicit(line))
-        self.assertTrue(structured.parse_line("+ rice")["explicit"])
-        self.assertTrue(structured.parse_line("/add rice")["explicit"])
-        self.assertFalse(structured.parse_line("add rice")["explicit"])
+        self.assertTrue(structured.parse_line("+ rice").explicit)
+        self.assertTrue(structured.parse_line("/add rice").explicit)
+        self.assertFalse(structured.parse_line("add rice").explicit)
 
     def test_entry_commands_read_like_their_symbols(self):
         self.assertEqual(
@@ -152,9 +159,7 @@ class KeywordTest(unittest.TestCase):
             entry("bought", "rice", amount(5000, "g"), 12, "FairPrice"),
         )
         # What was typed is kept, not the symbol it stands for.
-        self.assertEqual(
-            structured.parse_line("/add  rice 5kg")["raw"], "/add rice 5kg"
-        )
+        self.assertEqual(structured.parse_line("/add  rice 5kg").raw, "/add rice 5kg")
 
     def test_entry_commands_follow_the_same_rules_as_any_other_line(self):
         self.assertIs(read("/add 2 3"), UNREADABLE)
@@ -295,7 +300,7 @@ class QuantityTest(unittest.TestCase):
                 self.assertEqual(
                     read(f"+ thing {text}"), entry("bought", "thing", packs(2))
                 )
-        self.assertEqual(read("have rice 0.5")["quantity"], packs(0.5))
+        self.assertEqual(read("have rice 0.5").quantity, packs(0.5))
 
     def test_unknown_word_after_a_number_belongs_to_the_item(self):
         self.assertEqual(
@@ -386,10 +391,8 @@ class QuantityTest(unittest.TestCase):
         for line, quantity in cases.items():
             with self.subTest(line=line):
                 result = read(line)
-                self.assertEqual(
-                    (result["action"], result["quantity"]), ("used", quantity)
-                )
-                self.assertNotIn(result["phrase"], ("", "90"))
+                self.assertEqual((result.action, result.quantity), ("used", quantity))
+                self.assertNotIn(result.phrase, ("", "90"))
         self.assertEqual(
             read("/used pocket tissues 90 packets"),
             entry("used", "pocket tissues", packs(90)),
@@ -398,26 +401,26 @@ class QuantityTest(unittest.TestCase):
 
     def test_large_pack_counts_are_fine(self):
         # A family that buys pocket tissues 90 packets at a time has 180 of them.
-        self.assertEqual(read("have pocket tissues 180")["quantity"], packs(180))
+        self.assertEqual(read("have pocket tissues 180").quantity, packs(180))
         self.assertEqual(
-            read("+ pocket tissues 180x6pcs")["quantity"], packs_of(180, 6, "piece")
+            read("+ pocket tissues 180x6pcs").quantity, packs_of(180, 6, "piece")
         )
-        self.assertEqual(read("- pocket tissues 1000")["quantity"], packs(1000))
+        self.assertEqual(read("- pocket tissues 1000").quantity, packs(1000))
 
     def test_low_lines_take_everything_as_the_item(self):
         self.assertEqual(read("low rice @ntuc"), entry("opened_last", "rice"))
         self.assertEqual(read("low 100 plus"), entry("opened_last", "100 plus"))
 
     def test_the_line_is_kept_as_raw(self):
-        self.assertEqual(structured.parse_line("  +  rice   5kg ")["raw"], "+ rice 5kg")
+        self.assertEqual(structured.parse_line("  +  rice   5kg ").raw, "+ rice 5kg")
 
 
 class PriceTest(unittest.TestCase):
     def test_price_with_and_without_cents(self):
-        self.assertEqual(read("+ rice $12")["total_price"], 12)
-        self.assertEqual(read("+ rice $12.90")["total_price"], 12.9)
-        self.assertEqual(read("+ rice $ 12.90")["total_price"], 12.9)
-        self.assertIsInstance(read("+ rice $12")["total_price"], int)
+        self.assertEqual(read("+ rice $12").total_price, 12)
+        self.assertEqual(read("+ rice $12.90").total_price, 12.9)
+        self.assertEqual(read("+ rice $ 12.90").total_price, 12.9)
+        self.assertIsInstance(read("+ rice $12").total_price, int)
 
     def test_bare_number_with_two_decimals_is_a_price(self):
         self.assertEqual(
@@ -458,35 +461,31 @@ class StoreTest(unittest.TestCase):
         for typed, expected in cases.items():
             with self.subTest(typed=typed):
                 result = read(f"+ rice @{typed}")
-                self.assertEqual(
-                    (result["store"], result["store_is_new"]), (expected, False)
-                )
+                self.assertEqual((result.store, result.store_is_new), (expected, False))
 
     def test_every_built_in_spelling_is_recognised_however_it_is_written_in_the_table(
         self,
     ):
-        for spelling, name in structured.STORE_ALIASES.items():
+        for spelling, name in stores.STORE_ALIASES.items():
             with self.subTest(spelling=spelling):
                 result = read(f"+ rice @{spelling}")
-                self.assertEqual(
-                    (result["store"], result["store_is_new"]), (name, False)
-                )
-                self.assertEqual(read(f"+ rice from {spelling.upper()}")["store"], name)
+                self.assertEqual((result.store, result.store_is_new), (name, False))
+                self.assertEqual(read(f"+ rice from {spelling.upper()}").store, name)
 
     def test_a_store_typed_with_at_sign_for_the_first_time_is_new(self):
         self.assertEqual(
             read("+ rice @giant"),
             entry("bought", "rice", store="Giant", store_is_new=True),
         )
-        self.assertEqual(read("+ rice @ don don donki ")["store"], "Don Don Donki")
-        self.assertEqual(read("+ rice @MUSTAFA")["store"], "Mustafa")
+        self.assertEqual(read("+ rice @ don don donki ").store, "Don Don Donki")
+        self.assertEqual(read("+ rice @MUSTAFA").store, "Mustafa")
 
     def test_saved_stores_are_known_by_name_and_alias(self):
         for typed in ("donki", "Don Don Donki", "dondondonki"):
             with self.subTest(typed=typed):
                 result = read(f"+ rice @{typed}", stores=[DONKI])
                 self.assertEqual(
-                    (result["store"], result["store_is_new"]), ("Don Don Donki", False)
+                    (result.store, result.store_is_new), ("Don Don Donki", False)
                 )
 
     def test_store_name_with_a_space(self):
@@ -505,7 +504,7 @@ class StoreTest(unittest.TestCase):
             entry("bought", "rice", amount(5000, "g"), None, "Sheng Siong"),
         )
         self.assertEqual(
-            read("+ rice 5kg from donki", stores=[DONKI])["store"], "Don Don Donki"
+            read("+ rice 5kg from donki", stores=[DONKI]).store, "Don Don Donki"
         )
 
     def test_from_or_at_before_anything_else_stays_in_the_item(self):
@@ -520,40 +519,36 @@ class StoreTest(unittest.TestCase):
             read("/add body wash 3*400g $21.85 taobao"),
             entry("bought", "body wash", packs_of(3, 400, "g"), 21.85, "Taobao"),
         )
+        self.assertEqual(read("+ pocket tissue 18x7pcs $1.58 taobao").store, "Taobao")
+        self.assertEqual(read("+ facial masks 5 pcs taobao").store, "Taobao")
+        self.assertEqual(read("+ rice 5kg $12 ntuc fairprice").store, "FairPrice")
         self.assertEqual(
-            read("+ pocket tissue 18x7pcs $1.58 taobao")["store"], "Taobao"
+            read("+ rice 5kg $12 donki", stores=[DONKI]).store, "Don Don Donki"
         )
-        self.assertEqual(read("+ facial masks 5 pcs taobao")["store"], "Taobao")
-        self.assertEqual(read("+ rice 5kg $12 ntuc fairprice")["store"], "FairPrice")
-        self.assertEqual(
-            read("+ rice 5kg $12 donki", stores=[DONKI])["store"], "Don Don Donki"
-        )
-        self.assertEqual(read("+ milk 2L $3 taobao on 15/9")["store"], "Taobao")
+        self.assertEqual(read("+ milk 2L $3 taobao on 15/9").store, "Taobao")
 
     def test_a_store_name_that_is_not_after_an_amount_stays_in_the_item(self):
         self.assertEqual(
             read("+ taobao bag 2pcs"), entry("bought", "taobao bag", amount(2, "piece"))
         )
-        self.assertEqual(read("+ rice taobao")["phrase"], "rice taobao")
+        self.assertEqual(read("+ rice taobao").phrase, "rice taobao")
         self.assertEqual(
             read("+ rice 5kg giant"), entry("bought", "rice giant", amount(5000, "g"))
         )
 
     def test_find_store(self):
+        self.assertEqual(stores.find_store("got rice from Taobao"), ("Taobao", False))
         self.assertEqual(
-            structured.find_store("got rice from Taobao"), ("Taobao", False)
-        )
-        self.assertEqual(
-            structured.find_store("ordered fabric conditioner 2 bottles 3.10 taobao"),
+            stores.find_store("ordered fabric conditioner 2 bottles 3.10 taobao"),
             ("Taobao", False),
         )
-        self.assertEqual(structured.find_store("got rice @Giant"), ("Giant", True))
-        self.assertEqual(structured.find_store("got rice at home"), (None, False))
+        self.assertEqual(stores.find_store("got rice @Giant"), ("Giant", True))
+        self.assertEqual(stores.find_store("got rice at home"), (None, False))
 
     def test_empty_or_overlong_store(self):
-        self.assertIsNone(read("+ rice @")["store"])
+        self.assertIsNone(read("+ rice @").store)
         self.assertEqual(
-            len(read("+ rice @" + "x" * 80)["store"]), structured.MAX_STORE_LENGTH
+            len(read("+ rice @" + "x" * 80).store), limits.MAX_STORE_LENGTH
         )
 
 
@@ -599,28 +594,22 @@ class ResolveQuantityTest(unittest.TestCase):
     """Turning what was written into a total for one item, without guessing."""
 
     def resolve(self, text, base_unit="piece", pack_size=None, units=None):
-        quantity = structured.parse_line(f"+ thing {text}", units=units)["quantity"]
-        return structured.resolve_quantity(quantity, base_unit, pack_size)
+        quantity = structured.parse_line(f"+ thing {text}", units=units).quantity
+        return quantities.resolve_quantity(quantity, base_unit, pack_size)
 
     def test_amount_is_taken_as_written(self):
-        self.assertEqual(
-            self.resolve("2pcs"), {"qty": 2, "packs": None, "units_per_pack": None}
-        )
+        self.assertEqual(self.resolve("2pcs"), Amount(2, None, None))
         self.assertEqual(
             self.resolve("5kg", "g"),
-            {"qty": 5000, "packs": None, "units_per_pack": None},
+            Amount(5000, None, None),
         )
 
     def test_packs_times_size_gives_the_total_and_the_pack_size(self):
-        self.assertEqual(
-            self.resolve("2x5pcs"), {"qty": 10, "packs": 2, "units_per_pack": 5}
-        )
-        self.assertEqual(
-            self.resolve("2x10", "roll"), {"qty": 20, "packs": 2, "units_per_pack": 10}
-        )
+        self.assertEqual(self.resolve("2x5pcs"), Amount(10, 2, 5))
+        self.assertEqual(self.resolve("2x10", "roll"), Amount(20, 2, 10))
         self.assertEqual(
             self.resolve("3x2L", "ml"),
-            {"qty": 6000, "packs": 3, "units_per_pack": 2000},
+            Amount(6000, 3, 2000),
         )
 
     def test_pack_count_converts_with_a_saved_pack_size(self):
@@ -628,7 +617,7 @@ class ResolveQuantityTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(
                     self.resolve(text, "roll", pack_size=10),
-                    {"qty": 20, "packs": 2, "units_per_pack": None},
+                    Amount(20, 2, None),
                 )
 
     def test_pack_count_without_a_saved_pack_size_is_not_guessed(self):
@@ -637,15 +626,15 @@ class ResolveQuantityTest(unittest.TestCase):
                 self.assertEqual(self.resolve(text), NEED_PACK_SIZE)
 
     def test_taught_word_makes_the_same_line_an_amount(self):
-        self.assertEqual(self.resolve("2 sticks", units={"sticks": "pcs"})["qty"], 2)
+        self.assertEqual(self.resolve("2 sticks", units={"sticks": "pcs"}).qty, 2)
 
     def test_no_quantity_is_one_pack_if_the_size_is_known(self):
         self.assertEqual(
-            structured.resolve_quantity(None, "roll", 10),
-            {"qty": 10, "packs": 1, "units_per_pack": None},
+            quantities.resolve_quantity(None, "roll", 10),
+            Amount(10, 1, None),
         )
         self.assertEqual(
-            structured.resolve_quantity(None, "roll", None), NEED_PACK_SIZE
+            quantities.resolve_quantity(None, "roll", None), NEED_PACK_SIZE
         )
 
     def test_unit_that_does_not_fit_the_item_is_rejected(self):
@@ -654,8 +643,8 @@ class ResolveQuantityTest(unittest.TestCase):
         self.assertEqual(self.resolve("2pcs", "g"), WRONG_UNIT)
 
     def test_grams_and_millilitres_stand_in_for_each_other(self):
-        self.assertEqual(self.resolve("3L", "g")["qty"], 3000)
-        self.assertEqual(self.resolve("2x500g", "ml")["qty"], 1000)
+        self.assertEqual(self.resolve("3L", "g").qty, 3000)
+        self.assertEqual(self.resolve("2x500g", "ml").qty, 1000)
 
     def test_bare_number_from_a_sentence_is_not_taken_for_packs_of_something_counted(
         self,
@@ -664,11 +653,11 @@ class ResolveQuantityTest(unittest.TestCase):
         for base_unit in ("piece", "roll", "sheet"):
             with self.subTest(base_unit=base_unit):
                 self.assertEqual(
-                    structured.resolve_quantity(bare(30), base_unit, 10), UNCLEAR_COUNT
+                    quantities.resolve_quantity(bare(30), base_unit, 10), UNCLEAR_COUNT
                 )
         # Without a pack size the usual question already offers both readings.
         self.assertEqual(
-            structured.resolve_quantity(bare(30), "piece", None), NEED_PACK_SIZE
+            quantities.resolve_quantity(bare(30), "piece", None), NEED_PACK_SIZE
         )
 
     def test_bare_number_from_a_sentence_still_counts_packs_of_what_is_weighed_or_poured(
@@ -676,15 +665,15 @@ class ResolveQuantityTest(unittest.TestCase):
     ):
         # "got 2 shampoo" can only be 2 bottles.
         self.assertEqual(
-            structured.resolve_quantity(bare(2), "ml", 500),
-            {"qty": 1000, "packs": 2, "units_per_pack": None},
+            quantities.resolve_quantity(bare(2), "ml", 500),
+            Amount(1000, 2, None),
         )
-        self.assertEqual(structured.resolve_quantity(bare(2), "g", 5000)["qty"], 10000)
+        self.assertEqual(quantities.resolve_quantity(bare(2), "g", 5000).qty, 10000)
 
     def test_in_the_format_a_bare_number_is_packs_as_the_help_says(self):
         self.assertEqual(
             self.resolve("30", "piece", pack_size=10),
-            {"qty": 300, "packs": 30, "units_per_pack": None},
+            Amount(300, 30, None),
         )
 
 
@@ -709,7 +698,7 @@ class FreeTextQuantityTest(unittest.TestCase):
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
-                self.assertEqual(structured.read_quantity(text), expected)
+                self.assertEqual(quantities.read_quantity(text), expected)
 
     def test_pack_count_with_a_size_marked_each(self):
         expected = packs_of(2, 10, "roll")
@@ -719,23 +708,23 @@ class FreeTextQuantityTest(unittest.TestCase):
             "10 rolls per pack, 2 packs",
         ):
             with self.subTest(text=text):
-                self.assertEqual(structured.read_quantity(text), expected)
+                self.assertEqual(quantities.read_quantity(text), expected)
 
     def test_a_weight_or_volume_straight_after_the_count_is_the_size_on_the_label(self):
         self.assertEqual(
-            structured.read_quantity("4 bottles 400ml Lux white tea"),
+            quantities.read_quantity("4 bottles 400ml Lux white tea"),
             packs_of(4, 400, "ml"),
         )
         self.assertEqual(
-            structured.read_quantity("2 bottles 1L"), packs_of(2, 1000, "ml")
+            quantities.read_quantity("2 bottles 1L"), packs_of(2, 1000, "ml")
         )
-        self.assertEqual(structured.read_quantity("2 bags 5kg"), packs_of(2, 5000, "g"))
+        self.assertEqual(quantities.read_quantity("2 bags 5kg"), packs_of(2, 5000, "g"))
         # The brand can come between, the way the household writes a stocktake.
         self.assertEqual(
-            structured.read_quantity("2 bottles vete 800ml"), packs_of(2, 800, "ml")
+            quantities.read_quantity("2 bottles vete 800ml"), packs_of(2, 800, "ml")
         )
         self.assertEqual(
-            structured.read_quantity("2 bottles 半亩花田 400 ml body wash"),
+            quantities.read_quantity("2 bottles 半亩花田 400 ml body wash"),
             packs_of(2, 400, "ml"),
         )
         # Rolls or pieces after a count could be the total, and so could a size written before the count.
@@ -745,34 +734,34 @@ class FreeTextQuantityTest(unittest.TestCase):
             "10kg 2 bags",
         ):
             with self.subTest(text=text):
-                self.assertIsNone(structured.read_quantity(text))
+                self.assertIsNone(quantities.read_quantity(text))
         # The format is written to be exact, so it doesn't read it this way.
         self.assertEqual(
-            structured.parse_line("+ hand wash 4 bottles 400ml"), structured.UNREADABLE
+            structured.parse_line("+ hand wash 4 bottles 400ml"), Problem.UNREADABLE
         )
 
     def test_one_named_pack(self):
         self.assertEqual(
-            structured.read_quantity("1 bottle of Kikkoman soy sauce 600ml"),
+            quantities.read_quantity("1 bottle of Kikkoman soy sauce 600ml"),
             packs_of(1, 600, "ml"),
         )
         self.assertEqual(
-            structured.read_quantity("pack of 10 rolls"), packs_of(1, 10, "roll")
+            quantities.read_quantity("pack of 10 rolls"), packs_of(1, 10, "roll")
         )
         self.assertEqual(
-            structured.read_quantity("a box of 100 sheets"), packs_of(1, 100, "sheet")
+            quantities.read_quantity("a box of 100 sheets"), packs_of(1, 100, "sheet")
         )
 
     def test_taught_words_and_unknown_words(self):
-        self.assertEqual(structured.read_quantity("2 sticks"), bare(2))
+        self.assertEqual(quantities.read_quantity("2 sticks"), bare(2))
         self.assertEqual(
-            structured.read_quantity("2 sticks", {"sticks": "pcs"}), amount(2, "piece")
+            quantities.read_quantity("2 sticks", {"sticks": "pcs"}), amount(2, "piece")
         )
 
     def test_number_that_does_not_say_what_it_counts_is_marked(self):
         for text in ("30", "a tray of 30 eggs", "30 eggs", "35 sticks"):
             with self.subTest(text=text):
-                self.assertTrue(structured.read_quantity(text)["bare"])
+                self.assertTrue(quantities.read_quantity(text).bare)
         # A pack word or a size says what the number counts, and the format never marks one.
         for text in (
             "3 bottles",
@@ -781,13 +770,13 @@ class FreeTextQuantityTest(unittest.TestCase):
             "2 toilet paper 10 rolls each",
         ):
             with self.subTest(text=text):
-                self.assertNotIn("bare", structured.read_quantity(text))
-        self.assertEqual(structured.parse_line("+ eggs 30")["quantity"], packs(30))
+                self.assertFalse(quantities.read_quantity(text).bare)
+        self.assertEqual(structured.parse_line("+ eggs 30").quantity, packs(30))
 
     def test_text_that_is_not_one_clear_quantity(self):
         for text in ("some", "a few", "2 packs 10 rolls", "2 3", ""):
             with self.subTest(text=text):
-                self.assertIsNone(structured.read_quantity(text))
+                self.assertIsNone(quantities.read_quantity(text))
 
 
 class MessageTest(unittest.TestCase):
@@ -799,8 +788,8 @@ class MessageTest(unittest.TestCase):
             ["Back from NTUC!", "+ rice 5kg $12 @ntuc", "- dish soap", "+ 2 3"],
         )
         self.assertIsNone(results[0][1])
-        self.assertEqual(results[1][1]["phrase"], "rice")
-        self.assertEqual(results[2][1]["action"], "finished")
+        self.assertEqual(results[1][1].phrase, "rice")
+        self.assertEqual(results[2][1].action, "finished")
         self.assertIs(results[3][1], UNREADABLE)
 
     def test_empty_message(self):
@@ -810,17 +799,17 @@ class MessageTest(unittest.TestCase):
         result = structured.parse_bought("facial masks  5 pcs 1.86 from taobao")
         self.assertEqual(
             result,
-            {
-                **entry("bought", "facial masks", amount(5, "piece"), 1.86, "Taobao"),
-                "raw": "facial masks 5 pcs 1.86 from taobao",
-                "explicit": False,
-            },
+            replace(
+                entry("bought", "facial masks", amount(5, "piece"), 1.86, "Taobao"),
+                raw="facial masks 5 pcs 1.86 from taobao",
+                explicit=False,
+            ),
         )
         self.assertIs(structured.parse_bought("2 3"), UNREADABLE)
 
     def test_numbers_in_text(self):
         self.assertEqual(
-            structured.numbers_in("2 packs for $12.90, 10 rolls each"),
+            quantities.numbers_in("2 packs for $12.90, 10 rolls each"),
             [2.0, 12.9, 10.0],
         )
 
@@ -828,7 +817,7 @@ class MessageTest(unittest.TestCase):
 class DateTest(unittest.TestCase):
     """The one date format: "on" and day/month/year, wherever it is on the line (PLAN.md §5.1)."""
 
-    SEP_15 = {"day": 15, "month": 9, "year": 2026, "written": "15/09/2026"}
+    SEP_15 = OnDate(15, 9, 2026, "15/09/2026")
 
     def test_the_forms_of_the_date(self):
         cases = {
@@ -857,7 +846,7 @@ class DateTest(unittest.TestCase):
                 self.assertEqual(read(line), entry("bought", "rice", on=on))
 
     def test_no_date_is_none(self):
-        self.assertIsNone(read("+ rice")["on"])
+        self.assertIsNone(read("+ rice").on)
 
     def test_it_can_go_anywhere_on_the_line_even_after_the_store(self):
         expected = entry(
@@ -898,7 +887,7 @@ class DateTest(unittest.TestCase):
             with self.subTest(line=line):
                 result = read(line)
                 self.assertEqual(
-                    (result["action"], result["phrase"], result["on"]),
+                    (result.action, result.phrase, result.on),
                     (action, "rice", self.SEP_15),
                 )
 
@@ -929,10 +918,10 @@ class DateTest(unittest.TestCase):
             "+ rice $5 @15/09/2026",
         ):
             with self.subTest(line=line):
-                self.assertEqual(read(line), structured.BAD_DATE)
+                self.assertEqual(read(line), Problem.BAD_DATE)
 
     def test_the_same_date_twice_is_still_one_date(self):
-        self.assertEqual(read("+ rice on 15/09/2026 on 15/09/2026")["on"], self.SEP_15)
+        self.assertEqual(read("+ rice on 15/09/2026 on 15/09/2026").on, self.SEP_15)
 
     def test_quantities_prices_and_names_are_not_taken_for_dates(self):
         for line in (
@@ -947,17 +936,17 @@ class DateTest(unittest.TestCase):
             "+ may chang soap $5",
         ):
             with self.subTest(line=line):
-                self.assertNotEqual(read(line), structured.BAD_DATE)
+                self.assertNotEqual(read(line), Problem.BAD_DATE)
 
     def test_a_store_can_look_like_a_date(self):
-        self.assertEqual(read("+ milk $2 @7/11")["store"], "7/11")
+        self.assertEqual(read("+ milk $2 @7/11").store, "7/11")
         result = read("+ milk $2 @7/11 on 15/09/2026")
-        self.assertEqual((result["store"], result["on"]), ("7/11", self.SEP_15))
+        self.assertEqual((result.store, result.on), ("7/11", self.SEP_15))
 
     def test_a_date_after_the_store_does_not_become_part_of_its_name(self):
         result = read("+ rice $5 @taobao on 15/09/2026")
         self.assertEqual(
-            (result["store"], result["store_is_new"], result["on"]),
+            (result.store, result.store_is_new, result.on),
             ("Taobao", False, self.SEP_15),
         )
 
@@ -966,34 +955,32 @@ class DateTest(unittest.TestCase):
             "facial masks 5 pcs 1.86 from taobao on 15/09/2026"
         )
         self.assertEqual(
-            (result["phrase"], result["store"], result["on"]),
+            (result.phrase, result.store, result.on),
             ("facial masks", "Taobao", self.SEP_15),
         )
         self.assertEqual(
-            structured.parse_bought("facial masks 5 pcs 1.86 15/9"), structured.BAD_DATE
+            structured.parse_bought("facial masks 5 pcs 1.86 15/9"), Problem.BAD_DATE
         )
 
     def test_find_store_ignores_the_date(self):
         self.assertEqual(
-            structured.find_store("got rice from taobao on 15/09/2026"),
+            stores.find_store("got rice from taobao on 15/09/2026"),
             ("Taobao", False),
         )
 
     def test_split_date_gives_the_rest(self):
         self.assertEqual(
-            structured.split_date("rice $5 on 15/09/2026 @ntuc"),
+            dates.split_date("rice $5 on 15/09/2026 @ntuc"),
             ("rice $5 @ntuc", self.SEP_15),
         )
-        self.assertEqual(structured.split_date("rice $5"), ("rice $5", None))
+        self.assertEqual(dates.split_date("rice $5"), ("rice $5", None))
 
 
 class ResolveDateTest(unittest.TestCase):
     TODAY = date(2026, 11, 3)
 
     def resolve(self, day, month, year=None):
-        return structured.resolve_date(
-            {"day": day, "month": month, "year": year, "written": ""}, self.TODAY
-        )
+        return dates.resolve_date(OnDate(day, month, year, ""), self.TODAY)
 
     def test_day_first(self):
         self.assertEqual(self.resolve(3, 9, 2026), date(2026, 9, 3))
@@ -1008,7 +995,7 @@ class ResolveDateTest(unittest.TestCase):
 
     def test_today_is_fine_and_tomorrow_is_not(self):
         self.assertEqual(self.resolve(3, 11, 2026), self.TODAY)
-        self.assertEqual(self.resolve(4, 11, 2026), structured.FUTURE_DATE)
+        self.assertEqual(self.resolve(4, 11, 2026), Problem.FUTURE_DATE)
 
     def test_dates_that_do_not_exist(self):
         for day, month, year in (
@@ -1019,16 +1006,16 @@ class ResolveDateTest(unittest.TestCase):
             (29, 2, 2026),
         ):
             with self.subTest(day=day, month=month):
-                self.assertEqual(self.resolve(day, month, year), structured.BAD_DATE)
+                self.assertEqual(self.resolve(day, month, year), Problem.BAD_DATE)
 
     def test_a_leap_day_needs_its_year(self):
         self.assertEqual(self.resolve(29, 2, 2024), date(2024, 2, 29))
-        self.assertEqual(self.resolve(29, 2), structured.BAD_DATE)
+        self.assertEqual(self.resolve(29, 2), Problem.BAD_DATE)
 
     def test_a_date_already_found_unreadable_stays_so(self):
         self.assertEqual(
-            structured.resolve_date(structured.BAD_DATE, self.TODAY),
-            structured.BAD_DATE,
+            dates.resolve_date(Problem.BAD_DATE, self.TODAY),
+            Problem.BAD_DATE,
         )
 
 
@@ -1038,11 +1025,11 @@ class ExpiryTest(unittest.TestCase):
     TODAY = date(2026, 11, 3)
 
     def expires(self, text, today=TODAY):
-        expiry = structured.split_expiry(text)[1]
+        expiry = dates.split_expiry(text)[1]
         return (
             expiry
-            if expiry in (None, structured.BAD_EXPIRY)
-            else structured.resolve_expiry(expiry, today)
+            if expiry in (None, Problem.BAD_EXPIRY)
+            else dates.resolve_expiry(expiry, today)
         )
 
     def test_the_ways_the_household_writes_it(self):
@@ -1095,14 +1082,12 @@ class ExpiryTest(unittest.TestCase):
         self.assertEqual(self.expires("exp sep"), date(2027, 9, 1))
 
     def test_what_cannot_be_read(self):
-        self.assertEqual(self.expires("+ milk exp soon"), structured.BAD_EXPIRY)
-        self.assertEqual(
-            self.expires("+ milk exp 31/12 exp 1/1"), structured.BAD_EXPIRY
-        )
-        self.assertEqual(self.expires("+ milk exp 31/02/2027"), structured.BAD_EXPIRY)
+        self.assertEqual(self.expires("+ milk exp soon"), Problem.BAD_EXPIRY)
+        self.assertEqual(self.expires("+ milk exp 31/12 exp 1/1"), Problem.BAD_EXPIRY)
+        self.assertEqual(self.expires("+ milk exp 31/02/2027"), Problem.BAD_EXPIRY)
         self.assertIsNone(self.expires("+ expresso beans 1kg"))
         self.assertEqual(
-            structured.parse_line("+ milk 2L exp soon"), structured.BAD_EXPIRY
+            structured.parse_line("+ milk 2L exp soon"), Problem.BAD_EXPIRY
         )
 
     def test_on_a_line_it_comes_off_before_the_date_and_the_store(self):
@@ -1119,22 +1104,20 @@ class ExpiryTest(unittest.TestCase):
         )
         line = read("+ rice 5kg expires on 31/12/2026 on 15/09/2026")
         self.assertEqual(
-            (line["on"]["written"], line["expiry"]["written"]),
+            (line.on.written, line.expiry.written),
             ("15/09/2026", "31/12/2026"),
         )
         self.assertEqual(
-            structured.find_store("got milk @ntuc exp 31/12"), ("FairPrice", False)
+            stores.find_store("got milk @ntuc exp 31/12"), ("FairPrice", False)
         )
 
     def test_read_from_free_text_with_or_without_its_word(self):
         for text in ("expires Jan 2028", "Jan 2028", "exp jan 2028"):
             with self.subTest(text=text):
-                self.assertEqual(structured.read_expiry(text)["values"], (1, 2028))
-        self.assertIsNone(structured.read_expiry("soon"))
+                self.assertEqual(dates.read_expiry(text).values, (1, 2028))
+        self.assertIsNone(dates.read_expiry("soon"))
         self.assertEqual(
-            structured.strip_expiries(
-                "1 bottle that expires on 31/12/2026\nexp 12/27 too"
-            ),
+            dates.strip_expiries("1 bottle that expires on 31/12/2026\nexp 12/27 too"),
             "1 bottle that\ntoo",
         )
 
@@ -1143,11 +1126,11 @@ class DescriptionTest(unittest.TestCase):
     def test_a_description_in_brackets(self):
         line = structured.parse_line("have body wash 1x400ml (pink) exp 09/2028")
         self.assertEqual(
-            (line["phrase"], line["description"], line["quantity"]),
+            (line.phrase, line.description, line.quantity),
             ("body wash", "pink", packs_of(1, 400, "ml")),
         )
         self.assertEqual(
-            structured.parse_line("+ body wash ( green  tea ) 475ml")["description"],
+            structured.parse_line("+ body wash ( green  tea ) 475ml").description,
             "green tea",
         )
 
@@ -1156,7 +1139,7 @@ class DescriptionTest(unittest.TestCase):
             structured._split_description("toilet paper 2x10 (U.P. 6.40)"),
             ("toilet paper 2x10 (U.P. 6.40)", None),
         )
-        self.assertNotIn("description", structured.parse_line("+ body wash 475ml"))
+        self.assertIsNone(structured.parse_line("+ body wash 475ml").description)
 
 
 class BoughtWithPriceTest(unittest.TestCase):
@@ -1166,17 +1149,15 @@ class BoughtWithPriceTest(unittest.TestCase):
             "/bought@bettynuffbot hand wash 3x400g exp 07/2029",
         ):
             with self.subTest(line=line):
-                self.assertEqual(structured.parse_line(line), structured.NO_PRICE)
+                self.assertEqual(structured.parse_line(line), Problem.NO_PRICE)
         self.assertEqual(
-            structured.parse_line("/bought hand wash 3x400g $9 exp 07/2029")["action"],
+            structured.parse_line("/bought hand wash 3x400g $9 exp 07/2029").action,
             "bought",
         )
         self.assertIsNone(
-            structured.parse_line("/add hand wash 3x400g exp 07/2029")["total_price"]
+            structured.parse_line("/add hand wash 3x400g exp 07/2029").total_price
         )
-        self.assertEqual(
-            structured.parse_line("+ hand wash 3x400g")["action"], "bought"
-        )
+        self.assertEqual(structured.parse_line("+ hand wash 3x400g").action, "bought")
 
 
 class CurrencyTest(unittest.TestCase):
@@ -1202,9 +1183,9 @@ class CurrencyTest(unittest.TestCase):
                 result = read(line)
                 self.assertEqual(
                     (
-                        result["total_price"],
-                        result["currency"],
-                        result["total_price_home"],
+                        result.total_price,
+                        result.currency,
+                        result.total_price_home,
                     ),
                     (price, code, None),
                 )
@@ -1283,7 +1264,7 @@ class CurrencyTest(unittest.TestCase):
     def test_a_bracketed_sgd_price_on_its_own_is_the_price_not_part_of_the_name(self):
         result = read("+ rice 5kg (12.90) @lotus")
         self.assertEqual(
-            (result["phrase"], result["total_price"], result["currency"]),
+            (result.phrase, result.total_price, result.currency),
             ("rice", 12.9, "SGD"),
         )
 
@@ -1291,10 +1272,10 @@ class CurrencyTest(unittest.TestCase):
         result = read("? rice 5kg RM16 ($5.05) @lotus")
         self.assertEqual(
             (
-                result["action"],
-                result["total_price"],
-                result["currency"],
-                result["total_price_home"],
+                result.action,
+                result.total_price,
+                result.currency,
+                result.total_price_home,
             ),
             ("price_check", 16, "MYR", 5.05),
         )
@@ -1327,7 +1308,7 @@ class CurrencyTest(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertEqual(
-                    structured.parse_line(line), structured.UNTRACKED_CURRENCY
+                    structured.parse_line(line), Problem.UNTRACKED_CURRENCY
                 )
 
     def test_words_like_markers_stay_item_words(self):
@@ -1339,7 +1320,7 @@ class CurrencyTest(unittest.TestCase):
 
     def test_a_used_line_ignores_the_currency_like_any_price(self):
         self.assertEqual(read("- rice 1"), entry("used", "rice", packs(1)))
-        self.assertIsNone(read("- rice")["currency"])
+        self.assertIsNone(read("- rice").currency)
 
 
 if __name__ == "__main__":

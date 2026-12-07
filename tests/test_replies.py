@@ -1,12 +1,15 @@
 """Reply formatting tests."""
 
 import unittest
+from dataclasses import replace
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import pricing
-import replies
-import structured
+from bot import replies
+from common.datatypes import Entry, Event, Quantity
+from ledger import pricing
+from ledger.outcomes import Recorded
+from parsing import structured
 
 TP = {"item_id": "toilet-paper", "name": "Toilet paper", "base_unit": "roll"}
 RICE = {"item_id": "rice", "name": "Rice", "base_unit": "g"}
@@ -19,25 +22,21 @@ FACIALS = {
 }  # skincare: not Face masks
 
 
-def ev(action="bought", **fields):
-    event = {
-        "action": action,
-        "qty": None,
-        "packs": None,
-        "units_per_pack": None,
-        "total_price": None,
-        "unit_price": None,
-        "store": None,
-        "brand": None,
-    }
-    event.update(fields)
-    return event
+def ev(action="bought", at="2026-10-09T10:00:00Z", **fields):
+    return Event(action=action, at=at, **fields)
+
+
+def event_line(item, event, read_from=None, **fields):
+    """replies.event_line for an entry recorded with these details (see ledger.outcomes.Recorded)."""
+    return replies.event_line(
+        Recorded(index=0, item=item, event=event, guessed=read_from, **fields)
+    )
 
 
 class EventLineTest(unittest.TestCase):
     def test_the_plan_examples(self):
         self.assertEqual(
-            replies.event_line(
+            event_line(
                 MASKS, ev(qty=2, total_price=1.96, unit_price=0.98, store="Taobao")
             ),
             "✓ Face masks: bought 2 pieces for $1.96 at Taobao ($0.98/piece).",
@@ -51,7 +50,7 @@ class EventLineTest(unittest.TestCase):
             store="FairPrice",
         )
         self.assertEqual(
-            replies.event_line(TP, event),
+            event_line(TP, event),
             "✓ Toilet paper: bought 2 packs × 10 rolls (20 rolls) for $12.90 at FairPrice ($0.65/roll).",
         )
 
@@ -77,31 +76,29 @@ class EventLineTest(unittest.TestCase):
     def test_price_per_100g_for_weights(self):
         event = ev(qty=5000, total_price=13.5, unit_price=0.0027, store="Sheng Siong")
         self.assertEqual(
-            replies.event_line(RICE, event),
+            event_line(RICE, event),
             "✓ Rice: bought 5 kg for $13.50 at Sheng Siong ($0.27/100 g).",
         )
 
     def test_new_item_is_flagged(self):
         self.assertEqual(
-            replies.event_line(TP, ev(qty=10), created=True),
+            event_line(TP, ev(qty=10), created=True),
             "✓ Toilet paper (new item): bought 10 rolls.",
         )
 
     def test_guessed_match_is_said_plainly(self):
         self.assertEqual(
-            replies.event_line(MASKS, ev(qty=10), read_from="hand masks"),
+            event_line(MASKS, ev(qty=10), read_from="hand masks"),
             '✓ Face masks: bought 10 pieces. (Read "hand masks" as Face masks.)',
         )
 
     def test_facts_the_ai_gave_that_were_not_in_the_message_are_named(self):
         self.assertEqual(
-            replies.event_line(MASKS, ev(qty=10), missed=("store",)),
+            event_line(MASKS, ev(qty=10), missed=("store",)),
             "✓ Face masks: bought 10 pieces. (Didn't catch the store.)",
         )
         self.assertEqual(
-            replies.event_line(
-                MASKS, ev(qty=10), read_from="masks", missed=("store", "price")
-            ),
+            event_line(MASKS, ev(qty=10), read_from="masks", missed=("store", "price")),
             '✓ Face masks: bought 10 pieces. (Read "masks" as Face masks.) (Didn\'t catch the store or price.)',
         )
 
@@ -114,16 +111,16 @@ class EventLineTest(unittest.TestCase):
             "pack_size": 6,
         }
         self.assertEqual(
-            replies.event_line(dict(pocket, stock_est=540), used),
+            event_line(dict(pocket, stock_est=540), used),
             "✓ Pocket tissues: used 90 packs × 6 pieces (540 pieces), 540 pieces (90 packs) left.",
         )
         self.assertEqual(
-            replies.event_line(dict(pocket, stock_est=0), used),
+            event_line(dict(pocket, stock_est=0), used),
             "✓ Pocket tissues: used 90 packs × 6 pieces (540 pieces), none left.",
         )
         # No stock figure to count down from: just what was used.
         self.assertEqual(
-            replies.event_line(pocket, ev("used", qty=3)),
+            event_line(pocket, ev("used", qty=3)),
             "✓ Pocket tissues: used 3 pieces.",
         )
         self.assertEqual(
@@ -132,23 +129,23 @@ class EventLineTest(unittest.TestCase):
 
     def test_status_events(self):
         self.assertEqual(
-            replies.event_line(SOAP, ev("finished")),
+            event_line(SOAP, ev("finished")),
             "✓ Dishwashing liquid: marked finished.",
         )
         self.assertEqual(
-            replies.event_line(TP, ev("opened_last")),
+            event_line(TP, ev("opened_last")),
             "✓ Toilet paper: marked as running low.",
         )
         self.assertEqual(
-            replies.event_line(TP, ev("still_have")),
+            event_line(TP, ev("still_have")),
             "✓ Toilet paper: noted, still have plenty.",
         )
         self.assertEqual(
-            replies.event_line(TP, ev("stock_count", qty=30, packs=3)),
+            event_line(TP, ev("stock_count", qty=30, packs=3)),
             "✓ Toilet paper: counted 3 packs × 10 rolls (30 rolls) in stock.",
         )
         self.assertEqual(
-            replies.event_line(RICE, ev("stock_count", qty=2500)),
+            event_line(RICE, ev("stock_count", qty=2500)),
             "✓ Rice: counted 2.5 kg in stock.",
         )
 
@@ -161,30 +158,22 @@ class EventLineTest(unittest.TestCase):
             store="Giant",
         )
         self.assertEqual(
-            replies.event_line(RICE, event),
+            event_line(RICE, event),
             "Rice: $8.95 for 3 kg = $0.30/100 g at Giant. Price noted.",
         )
 
     def test_events_from_before_quantities_were_stored_still_read_well(self):
-        old = {
-            "action": "bought",
-            "packs": 2,
-            "units_per_pack": 10,
-            "total_price": 12.9,
-            "unit_price": 0.645,
-        }
+        old = ev(packs=2, units_per_pack=10, total_price=12.9, unit_price=0.645)
         self.assertEqual(
             replies.summary(TP, old),
             "bought 2 packs × 10 rolls (20 rolls) for $12.90 ($0.65/roll)",
         )
+        self.assertEqual(replies.summary(TP, ev(packs=2)), "bought 2 packs")
         self.assertEqual(
-            replies.summary(TP, {"action": "bought", "packs": 2}), "bought 2 packs"
-        )
-        self.assertEqual(
-            replies.summary(dict(TP, pack_size=10), {"action": "bought", "packs": 2}),
+            replies.summary(dict(TP, pack_size=10), ev(packs=2)),
             "bought 2 packs × 10 rolls (20 rolls)",
         )
-        self.assertEqual(replies.summary(TP, {"action": "bought"}), "bought")
+        self.assertEqual(replies.summary(TP, ev()), "bought")
 
     def test_undo_confirmation_says_what_was_removed(self):
         self.assertEqual(
@@ -228,10 +217,10 @@ class QuestionTest(unittest.TestCase):
         )
         self.assertIn("Resend like: + facial masks 2x5pcs $1.96 @Taobao — ", text)
         resent = structured.parse_line("+ facial masks 2x5pcs $1.96 @Taobao")
-        self.assertEqual((resent["store"], resent["total_price"]), ("Taobao", 1.96))
+        self.assertEqual((resent.store, resent.total_price), ("Taobao", 1.96))
 
     def test_the_example_keeps_the_brand(self):
-        entry = dict(
+        entry = replace(
             self.entry("bought 2 facial masks for 1.96 from Taobao"), brand="Kans"
         )
         self.assertIn(
@@ -246,14 +235,13 @@ class QuestionTest(unittest.TestCase):
         self.assertTrue(text.endswith('(Read "hand masks" as Face masks.)'))
 
     def test_asking_whether_a_bare_number_in_a_sentence_counts_packs(self):
-        entry = {
-            "action": "bought",
-            "phrase": "Eggs",
-            "quantity": {"kind": "packs", "packs": 30, "bare": True},
-            "total_price": 6.8,
-            "store": "FairPrice",
-            "brand": None,
-        }
+        entry = Entry(
+            action="bought",
+            phrase="Eggs",
+            quantity=Quantity.of_packs(30, bare=True),
+            total_price=6.8,
+            store="FairPrice",
+        )
         eggs = {
             "item_id": "eggs",
             "name": "Eggs",
@@ -265,11 +253,11 @@ class QuestionTest(unittest.TestCase):
             "Is that 30 pieces of Eggs, or 30 packs? Resend like: + eggs 30pcs $6.80 @FairPrice — "
             "or write 30 packs if you mean packs of 10 pieces.",
         )
-        used = dict(
+        used = replace(
             entry,
             action="used",
             phrase="loo roll",
-            quantity={"kind": "packs", "packs": 3, "bare": True},
+            quantity=Quantity.of_packs(3, bare=True),
             total_price=None,
             store=None,
         )
@@ -284,12 +272,12 @@ class QuestionTest(unittest.TestCase):
 
     def test_both_answers_to_that_question_are_read_by_the_format(self):
         self.assertEqual(
-            structured.parse_line("+ eggs 30pcs $6.80 @FairPrice")["quantity"],
-            {"kind": "amount", "amount": 30, "unit": "piece"},
+            structured.parse_line("+ eggs 30pcs $6.80 @FairPrice").quantity,
+            Quantity.of_amount(30, "piece"),
         )
         self.assertEqual(
-            structured.parse_line("+ eggs 30 packs $6.80 @FairPrice")["quantity"],
-            {"kind": "packs", "packs": 30},
+            structured.parse_line("+ eggs 30 packs $6.80 @FairPrice").quantity,
+            Quantity.of_packs(30),
         )
 
     def test_a_total_for_several_items_is_explained(self):
@@ -395,7 +383,7 @@ class FixedTextTest(unittest.TestCase):
         self.assertEqual(len(examples), 8)
         for example in examples:
             with self.subTest(example=example):
-                self.assertIsInstance(structured.parse_line(example), dict)
+                self.assertIsInstance(structured.parse_line(example), Entry)
 
     def test_usage_examples_are_real_commands(self):
         self.assertIn("/alias loo roll = toilet paper", replies.ALIAS_USAGE)
@@ -441,13 +429,13 @@ class FixedTextTest(unittest.TestCase):
         add, used, stocktake = replies.ENTRY_COMMAND_USAGE.removeprefix(
             "Use it like this: "
         ).split(" — or ")
-        self.assertEqual(structured.parse_line(add)["action"], "bought")
-        self.assertEqual(structured.parse_line(used)["action"], "used")
-        self.assertEqual(structured.parse_line(stocktake)["action"], "stock_count")
+        self.assertEqual(structured.parse_line(add).action, "bought")
+        self.assertEqual(structured.parse_line(used).action, "used")
+        self.assertEqual(structured.parse_line(stocktake).action, "stock_count")
         self.assertEqual(
             structured.parse_line(
                 replies.NO_PRICE_HINT.split("like ")[1].split(" —")[0]
-            )["action"],
+            ).action,
             "bought",
         )
 
@@ -730,7 +718,7 @@ class PriceVerdictReplyTest(unittest.TestCase):
 
     def test_the_verdict_goes_after_the_entry_and_before_the_notes(self):
         event = ev(qty=2, total_price=1.96, unit_price=0.98, store="Taobao")
-        line = replies.event_line(
+        line = event_line(
             MASKS,
             event,
             read_from="mask",
@@ -758,7 +746,7 @@ class PriceVerdictReplyTest(unittest.TestCase):
             usual=0.0025,
         )
         self.assertEqual(
-            replies.event_line(RICE, event, verdict=verdict),
+            event_line(RICE, event, verdict=verdict),
             "Rice: $8.95 for 3 kg = $0.30/100 g at Giant. Price noted. "
             "Above usual (usually $0.25/100 g). Best seen: $0.24/100 g at FairPrice.",
         )
@@ -838,13 +826,11 @@ class CurrencyReplyTest(unittest.TestCase):
             total_price=18, currency="MYR", fx_to_home=0.31502, fx_date="2026-11-13"
         )
         self.assertEqual(
-            replies.rate_line({**event, "fx_source": "frankfurter"}),
+            replies.rate_line(replace(event, fx_source="frankfurter")),
             "Rate RM1 = $0.315 (13 Nov).",
         )
         self.assertEqual(
-            replies.rate_line(
-                {**event, "fx_source": "written", "fx_to_home": 0.316667}
-            ),
+            replies.rate_line(replace(event, fx_source="written", fx_to_home=0.316667)),
             "Rate RM1 = $0.317, from your two prices.",
         )
         self.assertEqual(
@@ -869,30 +855,30 @@ class CurrencyReplyTest(unittest.TestCase):
             replies.summary(RICE, event),
             "bought 5 kg for RM18.00 (≈ $5.67) at Lotus's (RM0.36/100 g)",
         )
-        written = {**event, "total_price_home": 5.7, "fx_source": "written"}
+        written = replace(event, total_price_home=5.7, fx_source="written")
         self.assertEqual(
             replies.summary(RICE, written),
             "bought 5 kg for RM18.00 ($5.70) at Lotus's (RM0.36/100 g)",
         )
 
     def test_a_question_keeps_the_currency_when_it_asks_for_the_amount_again(self):
-        entry = {
-            "action": "bought",
-            "phrase": "toilet paper",
-            "quantity": {"kind": "packs", "packs": 2},
-            "total_price": 18,
-            "currency": "MYR",
-            "total_price_home": 5.7,
-            "store": "Lotus",
-        }
+        entry = Entry(
+            action="bought",
+            phrase="toilet paper",
+            quantity=Quantity.of_packs(2),
+            total_price=18,
+            currency="MYR",
+            total_price_home=5.7,
+            store="Lotus",
+        )
         question = replies.ask_pack_size(
             {"name": "Toilet paper", "base_unit": "roll"}, entry
         )
         self.assertIn("+ toilet paper 2x10rolls RM18.00 ($5.70) @Lotus", question)
         self.assertEqual(
-            structured.parse_line("+ toilet paper 2x10rolls RM18.00 ($5.70) @Lotus")[
-                "total_price_home"
-            ],
+            structured.parse_line(
+                "+ toilet paper 2x10rolls RM18.00 ($5.70) @Lotus"
+            ).total_price_home,
             5.7,
         )
 
@@ -902,7 +888,7 @@ class CurrencyReplyTest(unittest.TestCase):
         example = replies.HELP.split("Add what it cost in SGD if you know it: ")[
             1
         ].split(". Otherwise")[0]
-        self.assertEqual(structured.parse_line(example)["total_price_home"], 5.7)
+        self.assertEqual(structured.parse_line(example).total_price_home, 5.7)
 
     def test_an_untracked_currency(self):
         self.assertEqual(

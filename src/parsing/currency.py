@@ -8,8 +8,9 @@ prices in other currencies are compared in.
 """
 
 import math
-import os
 import re
+
+from common import settings
 
 # Entries logged before events stored a currency, or a base currency, are in this one: SGD,
 # whatever HOME_CURRENCY says when they are read, so a change of base currency can't relabel them.
@@ -55,7 +56,7 @@ HOME_SIGN = "$"  # a plain "$" means the base currency
 
 def home() -> str:
     """The base currency: what a plain "$" means, and what every price is compared in."""
-    return os.environ.get("HOME_CURRENCY", "SGD")
+    return settings.get().home_currency
 
 
 def foreign_codes() -> list:
@@ -120,7 +121,8 @@ def code_for(word):
 
 # --- Reading prices -------------------------------------------------------------
 
-_AMOUNT = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"  # "1,200" before "1200", so the comma isn't left over
+# "1,200" before "1200", so the comma isn't left over.
+_AMOUNT = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 
 
 def _markers(side) -> dict:
@@ -133,10 +135,8 @@ def _markers(side) -> dict:
     return found
 
 
-_BEFORE = {
-    **_markers("before"),
-    HOME_SIGN: None,
-}  # None: the base currency, whichever it is
+# None: the base currency, whichever it is.
+_BEFORE = {**_markers("before"), HOME_SIGN: None}
 _AFTER = _markers("after")
 
 
@@ -164,21 +164,20 @@ _IN_TEXT = re.compile(
 )
 # A marked price with the marker touching, for the patterns below (after join_markers).
 _MARKED = rf"(?:(?:{_BEFORE_ALT})(?:{_AMOUNT})|(?:{_AMOUNT})(?:{_AFTER_ALT}))"
+# "RM 12"
 _SPACE_AFTER_MARKER = re.compile(
     rf"(?<![^\s(/=≈~])({_BEFORE_ALT})\s(?=\d)", re.IGNORECASE
-)  # "RM 12"
-_SPACE_BEFORE_MARKER = re.compile(
-    rf"(\d)\s({_AFTER_ALT}){_NOT_AFTER}", re.IGNORECASE
-)  # "50 yuan"
+)
+# "50 yuan"
+_SPACE_BEFORE_MARKER = re.compile(rf"(\d)\s({_AFTER_ALT}){_NOT_AFTER}", re.IGNORECASE)
 # A price in the forms below: a marked one, or a bare amount with two decimals, which is in the base currency.
 _PRICED = rf"(?:{_MARKED}|(?<![\w.,])\d+\.\d\d(?![\w.]))"
-_BRACKETED = re.compile(
-    rf"\(\s*[~≈]?\s*({_PRICED})\s*\)", re.IGNORECASE
-)  # "($5.70)", "(5.70)"
-_BETWEEN = re.compile(
-    rf"({_PRICED})\s*[/=≈~]\s*(?=[~≈]?\s*{_PRICED})", re.IGNORECASE
-)  # "RM18 / $5.70"
-_ABOUT = re.compile(rf"(?<!\S)[~≈]\s*(?={_PRICED})", re.IGNORECASE)  # "~$5.70", "~5.70"
+# "($5.70)", "(5.70)"
+_BRACKETED = re.compile(rf"\(\s*[~≈]?\s*({_PRICED})\s*\)", re.IGNORECASE)
+# "RM18 / $5.70"
+_BETWEEN = re.compile(rf"({_PRICED})\s*[/=≈~]\s*(?=[~≈]?\s*{_PRICED})", re.IGNORECASE)
+# "~$5.70", "~5.70"
+_ABOUT = re.compile(rf"(?<!\S)[~≈]\s*(?={_PRICED})", re.IGNORECASE)
 
 
 def join_markers(text) -> str:
@@ -205,9 +204,8 @@ def read_price(token):
     match = _TOKEN.fullmatch(token)
     if not match or not (match["before"] or match["after"]):
         return None
-    codes = {_currency(match["before"], _BEFORE), _currency(match["after"], _AFTER)} - {
-        False
-    }
+    codes = {_currency(match["before"], _BEFORE), _currency(match["after"], _AFTER)}
+    codes.discard(False)
     if len(codes) != 1:
         return None
     code = codes.pop()

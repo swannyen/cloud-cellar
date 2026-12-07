@@ -99,6 +99,11 @@ def names(item) -> set:
     return {normalise(name) for name in [item["name"], *item.get("aliases", [])]} - {""}
 
 
+def spellings_of(alias, aliases) -> list:
+    """The stored spellings in a list of aliases that mean the same as alias (once normalised)."""
+    return [known for known in aliases if normalise(known) == alias]
+
+
 def mentions(text, items) -> bool:
     """Whether a sentence names any tracked item, as whole words ("the rice finish already")."""
     sentence = f" {_each_word(text)} "

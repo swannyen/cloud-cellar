@@ -8,8 +8,8 @@ from unittest import mock
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import config
-import telegram_api
+from bot import telegram_api
+from common import settings
 
 TOKEN = "123456:test-token"
 CHAT = -1001234567890
@@ -21,7 +21,7 @@ class TelegramApiTest(unittest.TestCase):
         self.requests = []
         self.result = {"message_id": 1}
         patches = [
-            mock.patch.object(config, "secret", return_value=TOKEN),
+            mock.patch.object(settings, "secret", return_value=TOKEN),
             mock.patch.object(
                 telegram_api.urllib.request, "urlopen", side_effect=self.urlopen
             ),

@@ -5,13 +5,15 @@ normalisation are tested in test_ai_normalise.py.
 """
 
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import ai
-import claude_api
-import structured
+from ai import calls, claude_api, grounding, prompts
+from common import limits
+from common.datatypes import Entry, Quantity
+from common.problems import Problem
 
 ITEMS = [
     {
@@ -46,9 +48,9 @@ class ItemMatchRequestTest(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_sends_only_the_phrase_and_item_names_with_a_small_token_limit(self):
-        match = ai.match_item("bog roll", ITEMS)
+        match = calls.match_item("bog roll", ITEMS)
         system, user, schema = self.complete_json.call_args.args
-        self.assertEqual(system, ai.ITEM_MATCH_PROMPT)
+        self.assertEqual(system, prompts.ITEM_MATCH_PROMPT)
         self.assertEqual(
             user,
             "\n".join(
@@ -61,24 +63,24 @@ class ItemMatchRequestTest(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(schema, ai.ITEM_MATCH_SCHEMA)
+        self.assertEqual(schema, prompts.ITEM_MATCH_SCHEMA)
         self.assertEqual(self.complete_json.call_args.kwargs, {"max_tokens": 100})
         self.assertEqual(
             (match.item_id, match.usage["input_tokens"]), ("toilet-paper", 210)
         )
 
     def test_empty_item_list_is_said_plainly(self):
-        self.assertIn("(none yet)", ai.item_match_content("rice", []))
+        self.assertIn("(none yet)", calls.item_match_content("rice", []))
 
     def test_schema_requires_every_field(self):
-        schema = ai.ITEM_MATCH_SCHEMA
+        schema = prompts.ITEM_MATCH_SCHEMA
         self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertFalse(schema["additionalProperties"])
 
 
 class ItemMatchNormaliseTest(unittest.TestCase):
     def read(self, data):
-        return ai.normalise_item_match(data, KNOWN_IDS)
+        return calls.normalise_item_match(data, KNOWN_IDS)
 
     def test_known_item(self):
         match = self.read(answer("toilet-paper", "Toilet paper", "roll"))
@@ -112,28 +114,24 @@ class ItemMatchNormaliseTest(unittest.TestCase):
         )
         self.assertEqual(self.read("not a dict").name, "")
         self.assertLessEqual(
-            len(self.read(answer(None, "x" * 200)).name), ai.MAX_NAME_LENGTH
+            len(self.read(answer(None, "x" * 200)).name), limits.MAX_NAME_LENGTH
         )
 
 
 def event(**fields):
-    """An event shaped like ai.normalise_free_text() output."""
+    """An event shaped like calls.normalise_free_text() output."""
     base = {
         "action": "bought",
         "item_id": "face-masks",
         "item_name": "face masks",
         "base_unit": "piece",
-        "quantity_text": None,
-        "total_price": None,
-        "store": None,
-        "brand": None,
     }
     base.update(fields)
-    return base
+    return calls.FreeTextEvent(**base)
 
 
 def ground(text, stores=(), units=None, **fields):
-    (entry,) = ai.ground_free_text([event(**fields)], text, stores, units)
+    (entry,) = grounding.ground_free_text([event(**fields)], text, stores, units)
     return entry
 
 
@@ -144,8 +142,10 @@ class BrandOnTheLineTest(unittest.TestCase):
 
     def brands(self, text, *events):
         return [
-            entry["brand"]
-            for entry in ai.ground_free_text(list(events), text, brands=self.BRANDS)
+            entry.brand
+            for entry in grounding.ground_free_text(
+                list(events), text, brands=self.BRANDS
+            )
         ]
 
     def test_a_known_brand_in_a_one_line_message(self):
@@ -206,10 +206,10 @@ class CurrencyGroundingTest(unittest.TestCase):
     def price(self, text, **fields):
         entry = ground(text, **fields)
         return (
-            entry["total_price"],
-            entry["currency"],
-            entry["total_price_home"],
-            entry["missed"],
+            entry.total_price,
+            entry.currency,
+            entry.total_price_home,
+            entry.missed,
         )
 
     def test_a_marked_price_keeps_its_currency(self):
@@ -314,16 +314,16 @@ class CurrencyGroundingTest(unittest.TestCase):
         )
         self.assertEqual(
             (
-                entry["total_price"],
-                entry["currency"],
-                entry["untracked_currency"],
-                entry["missed"],
+                entry.total_price,
+                entry.currency,
+                entry.untracked_currency,
+                entry.missed,
             ),
             (None, None, "JPY", ()),
         )
 
     def test_the_models_currency_is_read_as_a_code(self):
-        normalised, _ = ai.normalise_free_text(
+        normalised, _ = calls.normalise_free_text(
             {
                 "events": [
                     {
@@ -340,7 +340,7 @@ class CurrencyGroundingTest(unittest.TestCase):
             set(),
         )
         self.assertEqual(
-            [event["currency"] for event in normalised],
+            [event.currency for event in normalised],
             ["MYR", "MYR", "CNY", "JPY", None, None],
         )
 
@@ -359,94 +359,94 @@ class GroundingTest(unittest.TestCase):
         )
         self.assertEqual(
             entry,
-            {
-                "action": "bought",
-                "item_id": None,
-                "phrase": "Facial masks",
-                "base_unit": "piece",
-                "quantity": {"kind": "amount", "amount": 5, "unit": "piece"},
-                "total_price": 1.86,
-                "currency": "SGD",
-                "total_price_home": None,
-                "untracked_currency": None,
-                "store": "Taobao",
-                "store_is_new": False,
-                "brand": None,
-                "adds": False,
-                "missed": (),
-                "on": None,
-                "expiry": None,
-                "description": None,
-                "raw": "Facial masks 5 pcs 1.86 from Taobao",
-                "free_text": True,
-            },
+            Entry(
+                **{
+                    "action": "bought",
+                    "item_id": None,
+                    "phrase": "Facial masks",
+                    "base_unit": "piece",
+                    "quantity": Quantity.of_amount(5, "piece"),
+                    "total_price": 1.86,
+                    "currency": "SGD",
+                    "total_price_home": None,
+                    "untracked_currency": None,
+                    "store": "Taobao",
+                    "store_is_new": False,
+                    "brand": None,
+                    "adds": False,
+                    "missed": (),
+                    "on": None,
+                    "expiry": None,
+                    "description": None,
+                    "raw": "Facial masks 5 pcs 1.86 from Taobao",
+                    "free_text": True,
+                }
+            ),
         )
 
     def test_store_read_by_code_beats_the_models_answer(self):
         entry = ground("HAND masks 10 pcs $1.45 from Taobao", store="Shopee")
-        self.assertEqual((entry["store"], entry["missed"]), ("Taobao", ()))
+        self.assertEqual((entry.store, entry.missed), ("Taobao", ()))
         entry = ground("masks 10 pcs @Qoo10", store="Shopee")
-        self.assertEqual((entry["store"], entry["store_is_new"]), ("Qoo10", True))
+        self.assertEqual((entry.store, entry.store_is_new), ("Qoo10", True))
 
     def test_models_store_is_kept_only_if_it_is_written_in_the_message(self):
         self.assertEqual(
-            ground("got masks at giant today", store="Giant")["store"], "Giant"
+            ground("got masks at giant today", store="Giant").store, "Giant"
         )
         self.assertEqual(
-            ground("got masks from Don Don Donki", store="don don donki")["store"],
+            ground("got masks from Don Don Donki", store="don don donki").store,
             "Don Don Donki",
         )
         entry = ground("got masks yesterday", store="Shopee")
-        self.assertEqual((entry["store"], entry["missed"]), (None, ("store",)))
+        self.assertEqual((entry.store, entry.missed), (None, ("store",)))
 
     def test_a_known_spelling_in_the_message_counts(self):
         self.assertEqual(
-            ground("masks from ntuc lah", store="FairPrice")["store"], "FairPrice"
+            ground("masks from ntuc lah", store="FairPrice").store, "FairPrice"
         )
         self.assertEqual(
-            ground("bought masks fairprice", store="fairprice")["store"], "FairPrice"
+            ground("bought masks fairprice", store="fairprice").store, "FairPrice"
         )
         saved = [{"store_id": "donki", "name": "Don Don Donki", "aliases": ["donki"]}]
         self.assertEqual(
-            ground("masks, donki run", saved, store="Don Don Donki")["store"],
+            ground("masks, donki run", saved, store="Don Don Donki").store,
             "Don Don Donki",
         )
 
     def test_a_short_spelling_inside_another_word_does_not_count(self):
         # "ss" is Sheng Siong, but not when it is the middle of "tissues".
         entry = ground("bought tissues", store="Sheng Siong")
-        self.assertEqual((entry["store"], entry["missed"]), (None, ("store",)))
+        self.assertEqual((entry.store, entry.missed), (None, ("store",)))
 
     def test_with_several_stores_written_the_model_may_only_pick_one_of_them(self):
         text = "rice from ntuc\nmasks from taobao"
-        self.assertEqual(ground(text, store="Taobao")["store"], "Taobao")
-        self.assertEqual(ground(text, store="NTUC")["store"], "FairPrice")
-        self.assertEqual(ground(text, store="Shopee")["missed"], ("store",))
-        self.assertIsNone(ground(text, store=None)["store"])
+        self.assertEqual(ground(text, store="Taobao").store, "Taobao")
+        self.assertEqual(ground(text, store="NTUC").store, "FairPrice")
+        self.assertEqual(ground(text, store="Shopee").missed, ("store",))
+        self.assertIsNone(ground(text, store=None).store)
 
     def test_price_must_be_written_in_the_message(self):
         self.assertEqual(
-            ground("masks 10 pcs $1.45", total_price=1.45)["total_price"], 1.45
+            ground("masks 10 pcs $1.45", total_price=1.45).total_price, 1.45
         )
-        self.assertEqual(
-            ground("masks for 12.9", total_price=12.90)["total_price"], 12.9
-        )
+        self.assertEqual(ground("masks for 12.9", total_price=12.90).total_price, 12.9)
         entry = ground("2 boxes of masks at $3.20 each", total_price=6.4)
-        self.assertEqual((entry["total_price"], entry["missed"]), (None, ("price",)))
+        self.assertEqual((entry.total_price, entry.missed), (None, ("price",)))
 
     def test_one_price_put_on_several_items_backs_none_of_them(self):
         shared = [
             event(item_id="eggs", total_price=31.4),
             event(item_id="milk", total_price=31.4),
         ]
-        entries = ai.ground_free_text(shared, "NTUC run: eggs and milk. $31.40")
+        entries = grounding.ground_free_text(shared, "NTUC run: eggs and milk. $31.40")
         self.assertEqual(
-            [(e["total_price"], e["missed"]) for e in entries],
+            [(e.total_price, e.missed) for e in entries],
             [(None, ("price",)), (None, ("price",))],
         )
         # Written twice, it can back two.
-        entries = ai.ground_free_text(shared, "eggs $31.40, milk $31.40")
-        self.assertEqual([e["total_price"] for e in entries], [31.4, 31.4])
+        entries = grounding.ground_free_text(shared, "eggs $31.40, milk $31.40")
+        self.assertEqual([e.total_price for e in entries], [31.4, 31.4])
 
     def test_a_total_for_several_items_is_kept_off_all_of_them(self):
         # The model put the whole bill on the first item. Once is "written once", so only this rule stops it.
@@ -455,128 +455,124 @@ class GroundingTest(unittest.TestCase):
             event(item_id="milk"),
             event(item_id="rice"),
         ]
-        entries = ai.ground_free_text(
+        entries = grounding.ground_free_text(
             events, "NTUC run: eggs, milk and rice. $31.40 total"
         )
         # Not "missed": the reply says once that the total covers several items.
-        self.assertEqual(
-            [(e["total_price"], e["missed"]) for e in entries], [(None, ())] * 3
-        )
+        self.assertEqual([(e.total_price, e.missed) for e in entries], [(None, ())] * 3)
 
     def test_a_price_of_its_own_stays_when_the_message_also_has_a_total(self):
         events = [
             event(item_id="rice", total_price=12),
             event(item_id="eggs", total_price=5),
         ]
-        entries = ai.ground_free_text(events, "rice $12, eggs $5, total $17")
-        self.assertEqual([e["total_price"] for e in entries], [12, 5])
-        entries = ai.ground_free_text(events, "bought rice $12 and eggs $5")
-        self.assertEqual([e["total_price"] for e in entries], [12, 5])
+        entries = grounding.ground_free_text(events, "rice $12, eggs $5, total $17")
+        self.assertEqual([e.total_price for e in entries], [12, 5])
+        entries = grounding.ground_free_text(events, "bought rice $12 and eggs $5")
+        self.assertEqual([e.total_price for e in entries], [12, 5])
 
     def test_with_one_purchase_a_total_is_simply_its_price(self):
         entry = ground("rice, 2 bags, $24 total", total_price=24)
-        self.assertEqual((entry["total_price"], entry["missed"]), (24, ()))
+        self.assertEqual((entry.total_price, entry.missed), (24, ()))
         # Something that ran out in the same message isn't a second purchase.
-        bought, _ = ai.ground_free_text(
+        bought, _ = grounding.ground_free_text(
             [event(total_price=24), event(action="finished", item_id="rice")],
             "masks $24 in total, and the rice finished",
         )
-        self.assertEqual(bought["total_price"], 24)
+        self.assertEqual(bought.total_price, 24)
 
     def test_quantity_must_be_written_word_for_word(self):
         self.assertEqual(
-            ground("masks, 10  PCS today", quantity_text="10 pcs")["quantity"],
-            {"kind": "amount", "amount": 10, "unit": "piece"},
+            ground("masks, 10  PCS today", quantity_text="10 pcs").quantity,
+            Quantity.of_amount(10, "piece"),
         )
         entry = ground("masks, ten pieces", quantity_text="10 pcs")
-        self.assertEqual((entry["quantity"], entry["missed"]), (None, ("quantity",)))
+        self.assertEqual((entry.quantity, entry.missed), (None, ("quantity",)))
 
     def test_quantity_words_may_skip_what_lies_between_them_but_not_add_any(self):
         text = "kitchen towel on offer at fairprice, 2 packs for $9.90 (usual 6.50 each), 6 rolls per pack. bought 2"
         self.assertEqual(
-            ground(text, quantity_text="2 packs, 6 rolls per pack")["quantity"],
-            {"kind": "packs_of", "packs": 2, "size": 6, "unit": "roll"},
+            ground(text, quantity_text="2 packs, 6 rolls per pack").quantity,
+            Quantity.packs_of(2, 6, "roll"),
         )
         self.assertEqual(
             ground(
                 "got a pack of sponges from Daiso, 5 pieces $2.14",
                 quantity_text="a pack of sponges, 5 pieces",
-            )["quantity"],
-            {"kind": "amount", "amount": 5, "unit": "piece"},
+            ).quantity,
+            Quantity.of_amount(5, "piece"),
         )
         # Every word has to be there, and in the order it was written.
         self.assertEqual(
-            ground(text, quantity_text="3 packs, 6 rolls per pack")["missed"],
+            ground(text, quantity_text="3 packs, 6 rolls per pack").missed,
             ("quantity",),
         )
         self.assertEqual(
-            ground(text, quantity_text="6 rolls per pack, 2 packs for")["missed"],
+            ground(text, quantity_text="6 rolls per pack, 2 packs for").missed,
             ("quantity",),
         )
 
     def test_quantity_is_read_by_the_same_rules_as_the_format(self):
         text = "bought 2 packs toilet paper 10 rolls each, also 2 sticks of masks"
         self.assertEqual(
-            ground(text, quantity_text="2 packs toilet paper 10 rolls each")[
-                "quantity"
-            ],
-            {"kind": "packs_of", "packs": 2, "size": 10, "unit": "roll"},
+            ground(text, quantity_text="2 packs toilet paper 10 rolls each").quantity,
+            Quantity.packs_of(2, 10, "roll"),
         )
         # A number that doesn't say what it counts is marked, for the caller to ask about.
         self.assertEqual(
-            ground(text, quantity_text="2 sticks")["quantity"],
-            {"kind": "packs", "packs": 2, "bare": True},
+            ground(text, quantity_text="2 sticks").quantity,
+            Quantity.of_packs(2, bare=True),
         )
         self.assertEqual(
-            ground("got 3 boxes of masks", quantity_text="3 boxes")["quantity"],
-            {"kind": "packs", "packs": 3},
+            ground("got 3 boxes of masks", quantity_text="3 boxes").quantity,
+            Quantity.of_packs(3),
         )
         self.assertEqual(
-            ground(text, units={"sticks": "pcs"}, quantity_text="2 sticks")["quantity"],
-            {"kind": "amount", "amount": 2, "unit": "piece"},
+            ground(text, units={"sticks": "pcs"}, quantity_text="2 sticks").quantity,
+            Quantity.of_amount(2, "piece"),
         )
 
     def test_written_quantity_that_cannot_be_read_is_said_too(self):
         entry = ground("bought a few masks", quantity_text="a few")
-        self.assertEqual((entry["quantity"], entry["missed"]), (None, ("quantity",)))
+        self.assertEqual((entry.quantity, entry.missed), (None, ("quantity",)))
 
     def test_brand_that_is_not_written_is_dropped_quietly(self):
         self.assertEqual(
-            ground("1L Mama Lemon", brand="Mama Lemon")["brand"], "Mama Lemon"
+            ground("1L Mama Lemon", brand="Mama Lemon").brand, "Mama Lemon"
         )
         entry = ground("1L dish soap", brand="Mama Lemon")
-        self.assertEqual((entry["brand"], entry["missed"]), (None, ()))
+        self.assertEqual((entry.brand, entry.missed), (None, ()))
 
     def test_price_check_without_a_grounded_price_is_dropped(self):
         self.assertEqual(
-            ai.ground_free_text(
+            grounding.ground_free_text(
                 [event(action="price_check", total_price=5)], "is masks worth it?"
             ),
             [],
         )
-        (kept,) = ai.ground_free_text(
+        (kept,) = grounding.ground_free_text(
             [event(action="price_check", total_price=5, quantity_text="10 pcs")],
             "is $5 for 10 pcs of masks ok?",
         )
-        self.assertEqual((kept["total_price"], kept["quantity"]["amount"]), (5, 10))
+        self.assertEqual((kept.total_price, kept.quantity.amount), (5, 10))
 
     def test_used_without_a_grounded_quantity_is_dropped(self):
         self.assertEqual(
-            ai.ground_free_text([event(action="used")], "used some masks"), []
+            grounding.ground_free_text([event(action="used")], "used some masks"), []
         )
         self.assertEqual(
-            ai.ground_free_text(
+            grounding.ground_free_text(
                 [event(action="used", quantity_text="5 pcs")], "used a few masks"
             ),
             [],
         )
-        (kept,) = ai.ground_free_text(
+        (kept,) = grounding.ground_free_text(
             [event(action="used", quantity_text="5 pcs")], "used 5 pcs of masks"
         )
-        self.assertEqual((kept["action"], kept["quantity"]["amount"]), ("used", 5))
+        self.assertEqual((kept.action, kept.quantity.amount), ("used", 5))
 
     def test_several_events_are_each_checked(self):
-        entries = ai.ground_free_text(
+        entries = grounding.ground_free_text(
             [
                 event(store="Giant", total_price=3),
                 event(item_id=None, item_name="Rice", store="Shopee", total_price=99),
@@ -584,7 +580,7 @@ class GroundingTest(unittest.TestCase):
             "masks $3 and rice from Giant",
         )
         self.assertEqual(
-            [(e["store"], e["total_price"], e["missed"]) for e in entries],
+            [(e.store, e.total_price, e.missed) for e in entries],
             [("Giant", 3, ()), (None, None, ("store", "price"))],
         )
 
@@ -611,7 +607,7 @@ class SharedTotalTest(unittest.TestCase):
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
-                self.assertEqual(ai.shared_totals(bought(2), text), expected)
+                self.assertEqual(grounding.shared_totals(bought(2), text), expected)
 
     def test_the_word_goes_with_one_number_only(self):
         cases = {
@@ -625,7 +621,7 @@ class SharedTotalTest(unittest.TestCase):
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
-                self.assertEqual(ai.shared_totals(bought(2), text), expected)
+                self.assertEqual(grounding.shared_totals(bought(2), text), expected)
 
     def test_messages_without_a_shared_total(self):
         for text in (
@@ -635,18 +631,19 @@ class SharedTotalTest(unittest.TestCase):
             "eggs and milk. The total for this very long trip today was $40",
         ):
             with self.subTest(text=text):
-                self.assertEqual(ai.shared_totals(bought(2), text), [])
+                self.assertEqual(grounding.shared_totals(bought(2), text), [])
 
     def test_it_takes_two_purchases_or_price_checks_to_share_a_total(self):
         text = "$31.40 total"
-        self.assertEqual(ai.shared_totals(bought(1), text), [])
+        self.assertEqual(grounding.shared_totals(bought(1), text), [])
         self.assertEqual(
-            ai.shared_totals([event(), event(action="finished")], text), []
+            grounding.shared_totals([event(), event(action="finished")], text), []
         )
         self.assertEqual(
-            ai.shared_totals([event(), event(action="price_check")], text), [31.4]
+            grounding.shared_totals([event(), event(action="price_check")], text),
+            [31.4],
         )
-        self.assertEqual(ai.shared_totals([], text), [])
+        self.assertEqual(grounding.shared_totals([], text), [])
 
 
 class LooksLikeLogTest(unittest.TestCase):
@@ -662,7 +659,7 @@ class LooksLikeLogTest(unittest.TestCase):
         }
         for line, why in cases.items():
             with self.subTest(line=line, why=why):
-                self.assertTrue(ai.looks_like_log(line, ITEMS))
+                self.assertTrue(calls.looks_like_log(line, ITEMS))
 
     def test_ordinary_chat_is_not(self):
         for line in (
@@ -673,35 +670,26 @@ class LooksLikeLogTest(unittest.TestCase):
             "unfinished business",
         ):
             with self.subTest(line=line):
-                self.assertFalse(ai.looks_like_log(line, ITEMS))
+                self.assertFalse(calls.looks_like_log(line, ITEMS))
 
 
 class DateGroundingTest(unittest.TestCase):
     def test_a_date_in_the_message_goes_on_the_entry(self):
-        self.assertEqual(
-            ground("got rice on 15/09/2026")["on"]["written"], "15/09/2026"
-        )
+        self.assertEqual(ground("got rice on 15/09/2026").on.written, "15/09/2026")
 
     def test_it_goes_on_every_entry_of_the_message(self):
-        event = {
-            "action": "bought",
-            "item_id": None,
-            "item_name": "Rice",
-            "base_unit": "g",
-            "quantity_text": None,
-            "total_price": None,
-            "store": None,
-            "brand": None,
-        }
-        found = ai.ground_free_text(
-            [event, {**event, "item_name": "Eggs"}], "got rice and eggs on 15/09/2026"
+        event = calls.FreeTextEvent(
+            action="bought", item_id=None, item_name="Rice", base_unit="g"
+        )
+        found = grounding.ground_free_text(
+            [event, replace(event, item_name="Eggs")], "got rice and eggs on 15/09/2026"
         )
         self.assertEqual(
-            [entry["on"]["written"] for entry in found], ["15/09/2026", "15/09/2026"]
+            [entry.on.written for entry in found], ["15/09/2026", "15/09/2026"]
         )
 
     def test_no_date_is_none(self):
-        self.assertIsNone(ground("got rice")["on"])
+        self.assertIsNone(ground("got rice").on)
 
     def test_an_unreadable_date_or_two_dates_are_marked(self):
         for text in (
@@ -709,17 +697,15 @@ class DateGroundingTest(unittest.TestCase):
             "got rice on 1/9/2026\ngot eggs on 2/9/2026",
         ):
             with self.subTest(text=text):
-                self.assertEqual(ground(text)["on"], structured.BAD_DATE)
+                self.assertEqual(ground(text).on, Problem.BAD_DATE)
 
     def test_the_numbers_in_a_date_do_not_back_a_price(self):
         entry = ground("got rice on 15/09/2026", total_price=15.0)
-        self.assertIsNone(entry["total_price"])
-        self.assertIn("price", entry["missed"])
+        self.assertIsNone(entry.total_price)
+        self.assertIn("price", entry.missed)
 
     def test_the_store_is_still_read_from_a_line_with_a_date(self):
-        self.assertEqual(
-            ground("got rice from taobao on 15/09/2026")["store"], "Taobao"
-        )
+        self.assertEqual(ground("got rice from taobao on 15/09/2026").store, "Taobao")
 
 
 class ExpiryGroundingTest(unittest.TestCase):
@@ -731,7 +717,7 @@ class ExpiryGroundingTest(unittest.TestCase):
             action="stock_count",
             quantity_text="5 bottles of na hair shampoo of 550ml each",
         )
-        self.assertEqual(entry["expiry"]["written"], "Jan 2028")
+        self.assertEqual(entry.expiry.written, "Jan 2028")
 
     def test_in_a_stocktake_each_line_has_its_own(self):
         text = (
@@ -752,9 +738,9 @@ class ExpiryGroundingTest(unittest.TestCase):
             )
             for quantity, expiry in lines
         ]
-        found = ai.ground_free_text(events, text)
+        found = grounding.ground_free_text(events, text)
         self.assertEqual(
-            [entry["expiry"]["written"] for entry in found],
+            [entry.expiry.written for entry in found],
             ["July 2028", "Jun 2028", "March 2028"],
         )
 
@@ -764,21 +750,19 @@ class ExpiryGroundingTest(unittest.TestCase):
             quantity_text="2 packs",
             expiry_text="expires Dec 2027",
         )
-        self.assertEqual((entry["expiry"], entry["missed"]), (None, ("expiry",)))
+        self.assertEqual((entry.expiry, entry.missed), (None, ("expiry",)))
 
     def test_an_expiry_is_not_the_day_it_was_bought(self):
         entry = ground(
             "got 2 packs of masks that expires on 31/12/2026", quantity_text="2 packs"
         )
-        self.assertEqual(
-            (entry["on"], entry["expiry"]["written"]), (None, "31/12/2026")
-        )
+        self.assertEqual((entry.on, entry.expiry.written), (None, "31/12/2026"))
 
     def test_only_purchases_and_counts_have_one(self):
         entry = ground(
             "used 2 masks, exp 12/27", action="used", quantity_text="2 masks"
         )
-        self.assertIsNone(entry["expiry"])
+        self.assertIsNone(entry.expiry)
 
 
 class DescriptionGroundingTest(unittest.TestCase):
@@ -791,8 +775,8 @@ class DescriptionGroundingTest(unittest.TestCase):
 
     def found(self, *events):
         return [
-            entry["description"]
-            for entry in ai.ground_free_text(list(events), self.TEXT)
+            entry.description
+            for entry in grounding.ground_free_text(list(events), self.TEXT)
         ]
 
     def test_each_line_keeps_its_own(self):
@@ -874,21 +858,21 @@ class EventLineTest(unittest.TestCase):
             brand="半亩花田",
         )
         self.assertEqual(
-            ai._event_line(found, self.TEXT),
+            grounding._event_line(found, self.TEXT),
             "2 bottles 半亩花田 400 ml body wash expire Sep 2029",
         )
-        (entry,) = ai.ground_free_text([found], self.TEXT)
-        self.assertEqual(entry["expiry"]["written"], "Sep 2029")
+        (entry,) = grounding.ground_free_text([found], self.TEXT)
+        self.assertEqual(entry.expiry.written, "Sep 2029")
 
     def test_lines_that_tie_could_be_either(self):
         found = event(
             action="stock_count", quantity_text="2 bottles 400 ml", brand="半亩花田"
         )
-        self.assertIsNone(ai._event_line(found, self.TEXT))
+        self.assertIsNone(grounding._event_line(found, self.TEXT))
 
     def test_a_one_line_message_is_its_own_line(self):
         self.assertEqual(
-            ai._event_line(event(quantity_text="nothing like it"), "got masks"),
+            grounding._event_line(event(quantity_text="nothing like it"), "got masks"),
             "got masks",
         )
 

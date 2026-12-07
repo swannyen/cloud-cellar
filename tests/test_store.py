@@ -5,9 +5,10 @@ import unittest
 from decimal import Decimal
 from unittest import mock
 
-from fakes import FakeTable
+from fakes import FakeTable, put_event
 
-import store
+from common.datatypes import PendingMatch
+from storage import store
 
 
 class StoreTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class StoreTest(unittest.TestCase):
             store.first_delivery(7)
 
     def test_numbers_are_stored_as_decimals_and_read_back_as_python_numbers(self):
-        store.put_event(
+        put_event(
             "rice",
             "2026-10-09T10:00:00Z#1#0",
             {"action": "bought", "packs": 2, "unit_price": 0.645},
@@ -36,16 +37,14 @@ class StoreTest(unittest.TestCase):
         raw = self.table.rows[("EVT#rice", "2026-10-09T10:00:00Z#1#0")]
         self.assertEqual(raw["unit_price"], Decimal("0.645"))
         event = store.list_events("rice")[0]
-        self.assertEqual((event["packs"], event["unit_price"]), (2, 0.645))
-        self.assertIsInstance(event["packs"], int)
-        self.assertIsInstance(event["unit_price"], float)
+        self.assertEqual((event.packs, event.unit_price), (2, 0.645))
+        self.assertIsInstance(event.packs, int)
+        self.assertIsInstance(event.unit_price, float)
 
     def test_unknown_values_are_not_stored(self):
-        store.put_event(
-            "rice", "sk", {"action": "finished", "packs": None, "store": None}
-        )
+        put_event("rice", "sk", {"action": "finished", "packs": None, "store": None})
         self.assertEqual(
-            set(self.table.rows[("EVT#rice", "sk")]), {"pk", "sk", "action"}
+            set(self.table.rows[("EVT#rice", "sk")]), {"pk", "sk", "action", "at"}
         )
 
     def test_items_use_the_item_partition_and_round_trip(self):
@@ -64,43 +63,99 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(store.list_items(), [item])
         self.assertIsNone(store.get_item("nope"))
 
-    def test_save_item_overwrites_and_delete_removes(self):
+    def add_rice(self, aliases=()):
         store.create_item(
-            {"item_id": "rice", "name": "Rice", "base_unit": "g", "aliases": []}
-        )
-        store.save_item(
             {
                 "item_id": "rice",
                 "name": "Rice",
                 "base_unit": "g",
-                "aliases": [],
-                "status": "out",
+                "aliases": list(aliases),
             }
         )
-        self.assertEqual(store.get_item("rice")["status"], "out")
+
+    def test_set_item_fields_changes_only_those_and_delete_removes(self):
+        self.add_rice(["beras"])
+        self.assertTrue(
+            store.set_item_fields("rice", {"status": "out", "stock_est": 0})
+        )
+        self.assertEqual(
+            store.get_item("rice"),
+            {
+                "item_id": "rice",
+                "name": "Rice",
+                "base_unit": "g",
+                "aliases": ["beras"],
+                "status": "out",
+                "stock_est": 0,
+            },
+        )
+        # None removes an attribute.
+        store.set_item_fields("rice", {"stock_est": None})
+        self.assertNotIn("stock_est", store.get_item("rice"))
         store.delete_item("rice")
         self.assertEqual(store.list_items(), [])
 
+    def test_set_item_fields_never_brings_back_a_removed_item(self):
+        self.assertFalse(store.set_item_fields("rice", {"status": "ok"}))
+        self.assertEqual(self.table.keys("ITEM"), [])
+
+    def test_aliases_are_appended_and_removed_one_at_a_time(self):
+        self.add_rice()
+        self.assertTrue(store.add_alias("rice", "beras", 30))
+        self.assertTrue(store.add_alias("rice", "mi", 30))
+        self.assertFalse(store.add_alias("rice", "beras", 30))  # already there
+        self.assertEqual(store.get_item("rice")["aliases"], ["beras", "mi"])
+        self.assertTrue(store.remove_alias("rice", "beras"))
+        self.assertFalse(store.remove_alias("rice", "beras"))
+        self.assertEqual(store.get_item("rice")["aliases"], ["mi"])
+
+    def test_a_full_alias_list_takes_no_more(self):
+        self.add_rice(["a", "b"])
+        self.assertFalse(store.add_alias("rice", "c", 2))
+        self.assertEqual(store.get_item("rice")["aliases"], ["a", "b"])
+
+    def test_an_item_stored_without_aliases_can_get_one(self):
+        self.table.rows[("ITEM", "rice")] = {"pk": "ITEM", "sk": "rice", "name": "Rice"}
+        self.assertTrue(store.add_alias("rice", "beras", 30))
+        self.assertEqual(store.get_item("rice")["aliases"], ["beras"])
+
+    def test_no_alias_for_an_item_that_is_gone(self):
+        self.assertFalse(store.add_alias("rice", "beras", 30))
+        self.assertEqual(self.table.keys("ITEM"), [])
+
+    def test_removing_an_alias_after_the_list_changed_removes_the_right_one(self):
+        self.add_rice(["a", "b", "c"])
+        moved = []
+
+        def someone_else_removes_a(key):
+            # The first removal is aimed at index 1 ("b"); "a" goes first, so "b" moves to 0.
+            if not moved:
+                moved.append(key)
+                row = self.table.rows[("ITEM", "rice")]
+                row["aliases"] = row["aliases"][1:]
+
+        self.table.before_update = someone_else_removes_a
+        self.assertTrue(store.remove_alias("rice", "b"))
+        self.assertEqual(store.get_item("rice")["aliases"], ["c"])
+
     def test_events_come_back_oldest_first_across_pages(self):
         for day in (3, 1, 2):
-            store.put_event(
-                "rice", f"2026-10-0{day}T00:00:00Z#{day}#0", {"action": "bought"}
-            )
-        store.put_event("eggs", "2026-10-01T00:00:00Z#9#0", {"action": "bought"})
+            put_event("rice", f"2026-10-0{day}T00:00:00Z#{day}#0", {"action": "bought"})
+        put_event("eggs", "2026-10-01T00:00:00Z#9#0", {"action": "bought"})
         self.table.page_size = 2
         self.assertEqual(
-            [event["sk"][:10] for event in store.list_events("rice")],
+            [event.sk[:10] for event in store.list_events("rice")],
             ["2026-10-01", "2026-10-02", "2026-10-03"],
         )
 
     def test_the_lines_of_one_message_come_back_in_the_order_they_were_written(self):
         for line in (0, 2, 10, 1):
-            store.put_event(
+            put_event(
                 "rice", f"2026-11-03T04:24:25Z#5#{line}", {"action": "stock_count"}
             )
-        store.put_event("rice", "2026-11-03T04:24:24Z#4#11", {"action": "bought"})
+        put_event("rice", "2026-11-03T04:24:24Z#4#11", {"action": "bought"})
         self.assertEqual(
-            [event["sk"][-5:] for event in store.list_events("rice")],
+            [event.sk[-5:] for event in store.list_events("rice")],
             ["#4#11", "Z#5#0", "Z#5#1", "Z#5#2", "#5#10"],
         )
 
@@ -164,16 +219,31 @@ class StoreTest(unittest.TestCase):
     def test_pending_confirmations_live_for_a_week(self):
         before = int(time.time())
         self.assertIsNone(store.get_pending(7, 0))
-        store.put_pending(
-            7, 0, {"phrase": "loo roll", "matched_item_id": "toilet-paper"}
+        pending = PendingMatch(
+            phrase="loo roll",
+            matched_item_id="toilet-paper",
+            event_pk="EVT#toilet-paper",
+            event_sk="2026-10-09T10:00:00Z#7#0",
+            base_unit="roll",
         )
+        store.put_pending(7, 0, pending)
         self.assertEqual(self.table.keys("PEND#"), [("PEND#7#0", "-")])
+        self.assertGreaterEqual(
+            self.table.rows[("PEND#7#0", "-")]["ttl"], before + 7 * 24 * 60 * 60
+        )
         # Button data arrives as text, so the same record has to be found by "7" and "0".
-        pending = store.get_pending("7", "0")
-        self.assertEqual(pending["phrase"], "loo roll")
-        self.assertGreaterEqual(pending["ttl"], before + 7 * 24 * 60 * 60)
+        self.assertEqual(store.get_pending("7", "0"), pending)
         store.delete_pending("7", "0")
         self.assertIsNone(store.get_pending(7, 0))
+
+    def test_a_pending_match_can_be_taken_only_once(self):
+        pending = PendingMatch(
+            "loo roll", "toilet-paper", "EVT#toilet-paper", "x#7#0", "roll"
+        )
+        store.put_pending(7, 0, pending)
+        self.assertEqual(store.take_pending("7", "0"), pending)
+        self.assertIsNone(store.take_pending("7", "0"))
+        self.assertEqual(self.table.keys("PEND#"), [])
 
     def test_stats_counters_add_up_per_month(self):
         store.add_stats("2026-10", {"lines_structured": 2, "ai_match_calls": 1})

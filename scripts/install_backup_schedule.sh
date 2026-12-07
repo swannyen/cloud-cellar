@@ -64,7 +64,8 @@ esac
 rm -rf "$APP"
 mkdir -p "$APP/scripts" "$APP/src" "$BACKUP_DIR" "$(dirname "$PLIST")" "$(dirname "$LOG")"
 cp "$REPO/scripts/export_csv.py" "$REPO/scripts/live_table.py" "$REPO/scripts/scheduled_backup.sh" "$APP/scripts/"
-cp "$REPO"/src/*.py "$APP/src/"
+# src/ is in packages (bot/, ledger/, storage/ and the rest), so copy the whole tree, without caches.
+rsync -a --exclude '__pycache__/' "$REPO/src/" "$APP/src/"
 git -C "$REPO" log -1 --format='Copied from %h (%cs) of %s' > "$APP/COPIED_FROM" 2>/dev/null || true
 date '+on %Y-%m-%d %H:%M, with any uncommitted changes' >> "$APP/COPIED_FROM"
 

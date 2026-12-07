@@ -4,7 +4,7 @@ import json
 import urllib.error
 import urllib.request
 
-import config
+from common import settings
 
 API_BASE = "https://api.telegram.org"
 TIMEOUT_SECONDS = 10
@@ -66,7 +66,7 @@ def keyboard(buttons: list) -> dict:
 
 def _call(method: str, payload: dict):
     request = urllib.request.Request(
-        f"{API_BASE}/bot{config.secret('telegram-token')}/{method}",
+        f"{API_BASE}/bot{settings.secret('telegram-token')}/{method}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )

@@ -5,7 +5,7 @@ import time
 import urllib.error
 import urllib.request
 
-import config
+from common import settings
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
@@ -25,7 +25,7 @@ def complete_json(system: str, user: str, schema: dict, max_tokens: int = MAX_TO
     """Return (data, message): the JSON the model produced and the raw API message."""
     message = _post(
         {
-            "model": config.claude_model(),
+            "model": settings.get().claude_model,
             "max_tokens": max_tokens,
             "thinking": {"type": "disabled"},
             "output_config": {
@@ -56,7 +56,7 @@ def _post(body: dict) -> dict:
         API_URL,
         data=json.dumps(body).encode(),
         headers={
-            "x-api-key": config.secret("anthropic-key"),
+            "x-api-key": settings.secret("anthropic-key"),
             "anthropic-version": API_VERSION,
             "content-type": "application/json",
         },

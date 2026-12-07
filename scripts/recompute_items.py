@@ -21,11 +21,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# pylint: disable=wrong-import-position  # these need the path set first
 import live_table  # noqa: E402  (also puts src/ on the path)
 
-import apply  # noqa: E402
-import replies  # noqa: E402
-import store  # noqa: E402
+from bot import replies  # noqa: E402
+from ledger import apply  # noqa: E402
+from storage import store  # noqa: E402
 
 SHOWN = ("status", "stock_est", "pack_size", "brands")
 

@@ -16,7 +16,7 @@ Fixture file (tests/fixtures/freetext.jsonl): the first line holds the
     {"id": ..., "text": ..., "expect": [events], "clarify": true|false}
 
 What is graded is what would be recorded: the model's answer after
-ai.ground_free_text has dropped anything that isn't written in the message
+ai.grounding has dropped anything that isn't written in the message
 and read the quantity words by the format's rules.
 
 An expected event names "action" and either "item_id" (a known item) or "new"
@@ -43,17 +43,18 @@ import os
 import statistics
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-import ai  # noqa: E402
-import claude_api  # noqa: E402
-import config  # noqa: E402
-import structured  # noqa: E402
+# pylint: disable=wrong-import-position  # these need src/ on sys.path
+from ai import calls, claude_api, grounding, prompts  # noqa: E402
+from common import settings  # noqa: E402
+from common.datatypes import Entry, Quantity  # noqa: E402
+from parsing import stores  # noqa: E402
 
 DEFAULT_FIXTURES = ROOT / "tests" / "fixtures" / "freetext.jsonl"
 TODAY = date(2026, 10, 9)  # fixed, so every run sends the same prompt
@@ -147,35 +148,33 @@ def _compare(want, got) -> dict:
     if got is None:
         return dict.fromkeys(FIELDS, False)
     if "new" in want:
-        name = got["phrase"].lower()
-        item_ok = got["item_id"] is None and any(
+        name = got.phrase.lower()
+        item_ok = got.item_id is None and any(
             keyword in name for keyword in want["new"]
         )
         # A new item takes the unit written in the message, or else the model's.
-        unit = (got["quantity"] or {}).get("unit") or got["base_unit"]
+        unit = (got.quantity.unit if got.quantity else None) or got.base_unit
         unit_ok = _matches(want["base_unit"], unit, operator.eq)
     else:
-        item_ok = got["item_id"] == want["item_id"]
+        item_ok = got.item_id == want["item_id"]
         unit_ok = True  # a known item keeps its own unit
     return {
-        "action": got["action"] == want["action"],
+        "action": got.action == want["action"],
         "item": item_ok,
         "base_unit": unit_ok,
-        "quantity": _same_quantity(want, got["quantity"]),
-        "total_price": _matches(
-            want.get("total_price"), got["total_price"], _same_number
-        ),
+        "quantity": _same_quantity(want, got.quantity),
+        "total_price": _matches(want.get("total_price"), got.total_price, _same_number),
         # Only a recorded price has a currency.
         "currency": (
-            _matches(want.get("currency", "SGD"), got.get("currency"), operator.eq)
-            if got["total_price"] is not None
-            else got.get("currency") is None
+            _matches(want.get("currency", "SGD"), got.currency, operator.eq)
+            if got.total_price is not None
+            else got.currency is None
         ),
         "total_price_home": _matches(
-            want.get("total_price_home"), got.get("total_price_home"), _same_number
+            want.get("total_price_home"), got.total_price_home, _same_number
         ),
-        "store": _matches(want.get("store"), got["store"], _same_text),
-        "brand": _matches(want.get("brand"), got["brand"], _same_text),
+        "store": _matches(want.get("store"), got.store, _same_text),
+        "brand": _matches(want.get("brand"), got.brand, _same_text),
     }
 
 
@@ -183,21 +182,21 @@ def _same_quantity(want, quantity) -> bool:
     """ "qty" is a total in base units, "packs" a pack count, "count" a number that
     doesn't say what it counts. None of them means no quantity."""
     if "qty" in want:
-        if not quantity or quantity["kind"] == "packs":
+        if not quantity or quantity.kind == "packs":
             return False
         total = (
-            quantity["amount"]
-            if quantity["kind"] == "amount"
-            else quantity["packs"] * quantity["size"]
+            quantity.amount
+            if quantity.kind == "amount"
+            else quantity.packs * quantity.size
         )
         return _matches(want["qty"], total, _same_number)
     for key, bare in (("packs", False), ("count", True)):
         if key in want:
             return (
                 bool(quantity)
-                and quantity["kind"] == "packs"
-                and quantity.get("bare", False) == bare
-                and _matches(want[key], quantity["packs"], _same_number)
+                and quantity.kind == "packs"
+                and quantity.bare == bare
+                and _matches(want[key], quantity.packs, _same_number)
             )
     return quantity is None
 
@@ -218,7 +217,7 @@ def _same_text(want, got) -> bool:
     """Ignore case, spacing and punctuation: "FairPrice" equals "fairprice"."""
     if want is None or got is None:
         return want is got
-    return structured.squash(want) == structured.squash(got)
+    return stores.squash(want) == stores.squash(got)
 
 
 # --- Checking the grader itself -------------------------------------------------
@@ -232,29 +231,28 @@ def oracle_output(fixture, items):
         item_id = want.get("item_id")
         quantity = None
         if "qty" in want:
-            quantity = {"kind": "amount", "amount": _first(want["qty"]), "unit": None}
+            quantity = Quantity.of_amount(_first(want["qty"]), None)
         elif "packs" in want:
-            quantity = {"kind": "packs", "packs": _first(want["packs"])}
+            quantity = Quantity.of_packs(_first(want["packs"]))
         elif "count" in want:
-            quantity = {"kind": "packs", "packs": _first(want["count"]), "bare": True}
+            quantity = Quantity.of_packs(_first(want["count"]), bare=True)
         entries.append(
-            {
-                "action": want["action"],
-                "item_id": item_id,
-                "phrase": want["new"][0] if "new" in want else item_id,
-                "base_unit": _first(want.get("base_unit")) or units[item_id],
-                "quantity": quantity,
-                "total_price": _first(want.get("total_price")),
-                "currency": (
+            Entry(
+                action=want["action"],
+                item_id=item_id,
+                phrase=want["new"][0] if "new" in want else item_id,
+                base_unit=_first(want.get("base_unit")) or units[item_id],
+                quantity=quantity,
+                total_price=_first(want.get("total_price")),
+                currency=(
                     want.get("currency", "SGD")
                     if _first(want.get("total_price")) is not None
                     else None
                 ),
-                "total_price_home": _first(want.get("total_price_home")),
-                "store": _first(want.get("store")),
-                "brand": _first(want.get("brand")),
-                "missed": (),
-            }
+                total_price_home=_first(want.get("total_price_home")),
+                store=_first(want.get("store")),
+                brand=_first(want.get("brand")),
+            )
         )
     return entries, "Which one?" if fixture.get("clarify") else None
 
@@ -275,17 +273,15 @@ def selftest(known_items, fixtures) -> list:
             faults.append(f"{fixture['id']}: an empty answer is graded wrongly")
         if entries:
             first, rest = entries[0], entries[1:]
-            other_action = "bought" if first["action"] == "still_have" else "still_have"
-            if grade(fixture, [dict(first, action=other_action)] + rest, clarify)[0]:
+            other_action = "bought" if first.action == "still_have" else "still_have"
+            if grade(fixture, [replace(first, action=other_action)] + rest, clarify)[0]:
                 faults.append(f"{fixture['id']}: a wrong action is graded as correct")
             if grade(fixture, entries + [first], clarify)[0]:
                 faults.append(f"{fixture['id']}: an extra event is graded as correct")
-            wrong_amount = dict(
-                first, quantity={"kind": "amount", "amount": 987654, "unit": None}
-            )
+            wrong_amount = replace(first, quantity=Quantity.of_amount(987654, None))
             if grade(fixture, [wrong_amount] + rest, clarify)[0]:
                 faults.append(f"{fixture['id']}: a wrong quantity is graded as correct")
-        if fixture["text"] in ai.FREE_TEXT_PROMPT:
+        if fixture["text"] in prompts.FREE_TEXT_PROMPT:
             faults.append(
                 f"{fixture['id']}: the fixture text also appears in the system prompt"
             )
@@ -303,9 +299,8 @@ class Results:
     passed: int = 0
     total: int = 0
     chatter_events: int = 0
-    dropped: int = (
-        0  # stores, prices or quantities the model gave that aren't in the message
-    )
+    # Stores, prices or quantities the model gave that aren't in the message
+    dropped: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
     failures: list = field(default_factory=list)  # (fixture, parsed, entries, problems)
@@ -325,12 +320,12 @@ def run(known_items, fixtures, reps=1, verbose=False) -> Results:
         items = items_for(fixture, known_items)
         started = time.monotonic()
         try:
-            parsed = ai.parse_free_text(
+            parsed = calls.parse_free_text(
                 fixture["text"], fixture.get("sender", "Mei"), items, TODAY
             )
-            if not parsed.model.startswith(config.claude_model()):
+            if not parsed.model.startswith(settings.get().claude_model):
                 raise claude_api.ClaudeError(
-                    f"served by {parsed.model!r}, not {config.claude_model()!r}"
+                    f"served by {parsed.model!r}, not {settings.get().claude_model!r}"
                 )
         except claude_api.ClaudeError as err:
             # A failed call says nothing about the prompt.
@@ -340,8 +335,8 @@ def run(known_items, fixtures, reps=1, verbose=False) -> Results:
         results.tokens_in += parsed.usage.get("input_tokens", 0)
         results.tokens_out += parsed.usage.get("output_tokens", 0)
         # Only facts written in the message get through.
-        entries = ai.ground_free_text(parsed.events, fixture["text"])
-        results.dropped += sum(len(entry["missed"]) for entry in entries)
+        entries = grounding.ground_free_text(parsed.events, fixture["text"])
+        results.dropped += sum(len(entry.missed) for entry in entries)
         ok, fixture_hits, problems = grade(fixture, entries, parsed.clarify)
         results.total += 1
         results.passed += ok
@@ -366,7 +361,7 @@ def report(results, fixtures, reps):
         f"{len(fixtures) - with_events - chatter} clarify) x {reps} run(s)"
     )
     print(
-        f"Model: {config.claude_model()}, prompt version {ai.FREE_TEXT_PROMPT_VERSION}\n"
+        f"Model: {settings.get().claude_model}, prompt version {prompts.FREE_TEXT_PROMPT_VERSION}\n"
     )
     print(f"Field accuracy over {results.hits['action'][1]} expected events:")
     for name in FIELDS:
@@ -424,14 +419,14 @@ def _percent(part, whole) -> str:
 
 
 def _load_api_key():
-    """Make config.secret("anthropic-key") work outside Lambda. Raises if the key can't be found."""
+    """Make settings.secret("anthropic-key") work outside Lambda. Raises if the key can't be found."""
     os.environ.setdefault("PARAM_PREFIX", "/bettynuffbot")
     # The AWS CLI reads AWS_REGION, but boto3 only reads AWS_DEFAULT_REGION.
     if os.environ.get("AWS_REGION"):
         os.environ.setdefault("AWS_DEFAULT_REGION", os.environ["AWS_REGION"])
     if os.environ.get("ANTHROPIC_API_KEY"):
-        config._secrets = {"anthropic-key": os.environ["ANTHROPIC_API_KEY"]}
-    config.secret("anthropic-key")
+        settings.use_secrets({"anthropic-key": os.environ["ANTHROPIC_API_KEY"]})
+    settings.secret("anthropic-key")
 
 
 def main() -> int:

@@ -4,20 +4,20 @@
 import unittest
 from unittest import mock
 
-from fakes import FakeTable, entries, no_ai
+from fakes import FakeTable, entries, no_ai, put_event
 
-import ai
-import apply
-import commands
-import matcher
-import rates
-import replies
-import store
+from ai import calls
+from bot import commands, replies
+from common import limits, timeutil
+from common.datatypes import Sender
+from ledger import apply, rates
+from parsing import matcher
+from storage import store
 
-MEI = {"id": 42, "name": "Mei"}
-JUN = {"id": 43, "name": "Jun"}
+MEI = Sender(42, "Mei")
+JUN = Sender(43, "Jun")
 AT = "2026-10-09T10:00:00Z"
-NOW = apply.epoch(AT) + 60
+NOW = timeutil.epoch(AT) + 60
 
 
 class CommandTestCase(unittest.TestCase):
@@ -25,7 +25,7 @@ class CommandTestCase(unittest.TestCase):
         self.table = FakeTable()
         patches = [
             mock.patch.object(store, "_table", self.table),
-            mock.patch.object(ai, "match_item", side_effect=no_ai),
+            mock.patch.object(calls, "match_item", side_effect=no_ai),
         ]
         for patch in patches:
             patch.start()
@@ -45,14 +45,15 @@ class CommandTestCase(unittest.TestCase):
         )
 
     def record(self, text, sender=MEI, update_id=1, at=AT):
-        return apply.apply_entries(
+        applied = apply.apply_entries(
             entries(text, units=store.list_units()),
             items=store.list_items(),
             brands=store.list_brands(),
             sender=sender,
             update_id=update_id,
             at=at,
-        )[0]
+        )
+        return replies.outcome_lines(applied.outcomes)
 
     def aliases(self, item_id):
         return store.get_item(item_id)["aliases"]
@@ -231,7 +232,7 @@ class UndoTest(CommandTestCase):
 
         self.assertEqual(reply, "Undid: Toilet paper, marked finished.")
         self.assertEqual(
-            [event["action"] for event in store.list_events("toilet-paper")], ["bought"]
+            [event.action for event in store.list_events("toilet-paper")], ["bought"]
         )
         item = store.get_item("toilet-paper")
         self.assertEqual((item["status"], item["stock_est"]), ("ok", 20))
@@ -296,17 +297,17 @@ class UndoTest(CommandTestCase):
         )
         commands.handle("/undo", MEI, NOW)
         self.assertEqual(
-            [event["action"] for event in store.list_events("toilet-paper")],
+            [event.action for event in store.list_events("toilet-paper")],
             ["finished"],
         )
-        self.assertEqual(len(store.list_recent_events(JUN["id"])), 1)
+        self.assertEqual(len(store.list_recent_events(JUN.id)), 1)
 
     def test_nothing_to_undo_for_someone_who_never_logged(self):
         self.assertEqual(commands.handle("/undo", JUN, NOW), replies.NOTHING_TO_UNDO)
 
     def test_entries_older_than_24_hours_are_left_alone(self):
         self.record("+ toilet paper 2x10")
-        day_later = apply.epoch(AT) + 24 * 60 * 60 + 1
+        day_later = timeutil.epoch(AT) + 24 * 60 * 60 + 1
         self.assertEqual(
             commands.handle("/undo", MEI, day_later), replies.NOTHING_TO_UNDO
         )
@@ -408,7 +409,7 @@ class AliasTest(CommandTestCase):
 
     def test_full_alias_list_is_reported(self):
         self.add_item(
-            "rice", "Rice", "g", [f"name {n}" for n in range(apply.MAX_ALIASES)]
+            "rice", "Rice", "g", [f"name {n}" for n in range(limits.MAX_ALIASES)]
         )
         self.assertEqual(
             commands.handle("/alias beras = rice", MEI, NOW),
@@ -544,7 +545,7 @@ class ForgetTest(CommandTestCase):
         self.assertEqual(commands.handle("/listbrands", MEI, NOW), replies.NO_BRANDS)
         # The entries are as they were, apart from the brand.
         kept = [
-            ("brand" in event, event["qty"], event.get("total_price"))
+            (event.brand is not None, event.qty, event.total_price)
             for event in store.list_events("facial-masks")
         ]
         self.assertEqual(kept, [(False, 2, 1.96), (False, 5, None)])
@@ -559,7 +560,7 @@ class ForgetTest(CommandTestCase):
         )
 
     def test_brand_known_only_from_an_entry_can_be_forgotten_too(self):
-        store.put_event(
+        put_event(
             "dish-soap",
             f"{AT}#9#0",
             {"action": "bought", "qty": 1000, "brand": "Mama Lemon", "at": AT},
@@ -612,7 +613,7 @@ class ForgetTest(CommandTestCase):
             "Forgot the store Giant. Entries that name it keep it.",
         )
         self.assertEqual(store.list_stores(), [])
-        self.assertEqual(store.list_events("toilet-paper")[0]["store"], "Giant")
+        self.assertEqual(store.list_events("toilet-paper")[0].store, "Giant")
 
     def test_built_in_and_unknown_stores(self):
         self.assertEqual(
@@ -635,9 +636,7 @@ class ForgetTest(CommandTestCase):
         ):
             commands.handle(text, MEI, NOW)
         (event,) = store.list_events("toilet-paper")
-        self.assertEqual(
-            (event["qty"], event["total_price"], event["store"]), (20, 12, "Giant")
-        )
+        self.assertEqual((event.qty, event.total_price, event.store), (20, 12, "Giant"))
         self.assertEqual(store.get_item("toilet-paper")["stock_est"], 20)
 
     def test_usage_is_shown_for_anything_else(self):
@@ -664,10 +663,10 @@ class SetPackTest(CommandTestCase):
         )
         item = store.get_item("toilet-paper")
         self.assertEqual(
-            (item["pack_size"], item["pack_size_set_at"]), (10, apply.iso_utc(NOW))
+            (item["pack_size"], item["pack_size_set_at"]), (10, timeutil.iso_utc(NOW))
         )
         self.assertEqual(
-            self.record("+ toilet paper 2", at=apply.iso_utc(NOW + 60)),
+            self.record("+ toilet paper 2", at=timeutil.iso_utc(NOW + 60)),
             ["✓ Toilet paper: bought 2 packs × 10 rolls (20 rolls)."],
         )
 
@@ -685,8 +684,8 @@ class SetPackTest(CommandTestCase):
     def test_set_by_hand_beats_an_older_entry(self):
         self.record("+ toilet paper 2x10", at="2026-10-09T08:00:00Z")
         commands.handle("/set toilet paper pack 12", MEI, NOW)
-        self.record("+ toilet paper 1", update_id=2, at=apply.iso_utc(NOW + 60))
-        self.assertEqual(store.list_events("toilet-paper")[-1]["qty"], 12)
+        self.record("+ toilet paper 1", update_id=2, at=timeutil.iso_utc(NOW + 60))
+        self.assertEqual(store.list_events("toilet-paper")[-1].qty, 12)
 
     def test_unit_that_does_not_fit_the_item(self):
         self.assertEqual(
@@ -782,7 +781,7 @@ class BrandCommandTest(CommandTestCase):
                 "✓ Facial masks: bought 2 pieces for $1.96 at Taobao ($0.98/piece). First price recorded."
             ],
         )
-        self.assertEqual(store.list_events("facial-masks")[0]["brand"], "kans")
+        self.assertEqual(store.list_events("facial-masks")[0].brand, "kans")
 
     def test_brand_name_is_kept_as_typed_and_may_have_several_words(self):
         commands.handle("/brand@bettynuffbot   Royal   Umbrella ", MEI, NOW)
@@ -847,7 +846,7 @@ class ListBrandsTest(CommandTestCase):
 
     def test_a_brand_only_ever_seen_on_an_entry_is_listed_too(self):
         # Brands also arrive with free-text entries, without anyone teaching them.
-        store.put_event(
+        put_event(
             "dish-soap",
             f"{AT}#9#0",
             {"action": "bought", "qty": 1000, "brand": "Mama Lemon", "at": AT},
@@ -925,7 +924,7 @@ class PriceCommandTest(CommandTestCase):
     def test_one_price(self):
         self.log("+ toilet paper 2x10 $12.90 @fairprice", 5)
         self.assertEqual(
-            self.price(now=apply.epoch("2026-10-20T00:00:00Z")),
+            self.price(now=timeutil.epoch("2026-10-20T00:00:00Z")),
             "\n".join(
                 [
                     "Toilet paper: prices over the last 12 months",
@@ -940,7 +939,7 @@ class PriceCommandTest(CommandTestCase):
         for day, total in enumerate((10, 12, 8, 14, 16, 18), 1):
             self.log(f"+ toilet paper 2x10 ${total} @giant", day)
         self.assertEqual(
-            self.price(now=apply.epoch("2026-10-20T00:00:00Z")),
+            self.price(now=timeutil.epoch("2026-10-20T00:00:00Z")),
             "\n".join(
                 [
                     "Toilet paper: prices over the last 12 months",
@@ -960,7 +959,7 @@ class PriceCommandTest(CommandTestCase):
         self.log("? toilet paper 10 rolls $6", 5)
         self.assertIn(
             "• 5 Oct: $0.60/roll, seen",
-            self.price(now=apply.epoch("2026-10-20T00:00:00Z")),
+            self.price(now=timeutil.epoch("2026-10-20T00:00:00Z")),
         )
 
     def test_repeats_share_a_line_and_still_count_towards_stock(self):
@@ -975,7 +974,7 @@ class PriceCommandTest(CommandTestCase):
         self.assertIn("paid, logged 3 times", self.price())
 
     def test_an_old_entry_with_no_currency_is_listed_as_sgd(self):
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-10-08T10:00:00Z#1#0",
             {
@@ -993,7 +992,7 @@ class PriceCommandTest(CommandTestCase):
     def test_another_currency_is_listed_on_its_own(self):
         self.record("+ toilet paper 2x10 $12.90 @fairprice")
         # Logged before Phase 4 stored SGD values: listed in MYR, with no SGD value to compare by.
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-10-08T10:00:00Z#1#0",
             {
@@ -1106,7 +1105,7 @@ class DatedEntryCommandTest(CommandTestCase):
             "Undid: Toilet paper, bought 2 packs × 10 rolls (20 rolls) on Tue 15 Sep 2026.",
         )
         self.assertEqual(
-            [event["qty"] for event in store.list_events("toilet-paper")], [10]
+            [event.qty for event in store.list_events("toilet-paper")], [10]
         )
         self.assertEqual(
             commands.handle("/undo", MEI, NOW),
@@ -1116,11 +1115,11 @@ class DatedEntryCommandTest(CommandTestCase):
     def test_an_old_receipt_can_be_undone_for_a_day_after_logging_it(self):
         self.record("+ toilet paper 2x10 on 15/09/2026")
         self.assertEqual(
-            commands.handle("/undo", MEI, apply.epoch(AT) + 25 * 60 * 60),
+            commands.handle("/undo", MEI, timeutil.epoch(AT) + 25 * 60 * 60),
             replies.NOTHING_TO_UNDO,
         )
         self.assertIn(
-            "Undid", commands.handle("/undo", MEI, apply.epoch(AT) + 23 * 60 * 60)
+            "Undid", commands.handle("/undo", MEI, timeutil.epoch(AT) + 23 * 60 * 60)
         )
 
     def test_price_shows_the_day_on_the_receipt(self):

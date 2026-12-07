@@ -5,121 +5,128 @@ import unittest
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import model
+from common.datatypes import Event
+from ledger import model
+
+AT = "2026-10-09T10:00:00Z"
 
 
-def ev(action, qty=None, at="2026-10-09T10:00:00Z", **fields):
-    return {"action": action, "qty": qty, "at": at, **fields}
+def ev(action, qty=None, at=AT, **fields):
+    return Event(action=action, qty=qty, at=at, **fields)
+
+
+def replay(events, pack_size=None):
+    return model.StockHistory(events, pack_size).state()
+
+
+def brands_left(events, pack_size=None):
+    return model.StockHistory(events, pack_size).brands_left()
+
+
+def batches_left(events, pack_size=None, base_unit=None):
+    return model.StockHistory(events, pack_size, base_unit).batches_left()
 
 
 class ReplayTest(unittest.TestCase):
     def test_no_events_means_nothing_is_known(self):
         self.assertEqual(
-            model.replay([]), {"status": None, "stock_est": None, "last_event_at": None}
+            replay([]), {"status": None, "stock_est": None, "last_event_at": None}
         )
 
     def test_bought_adds_the_quantity_and_marks_ok(self):
-        state = model.replay([ev("bought", 20), ev("bought", 30)])
+        state = replay([ev("bought", 20), ev("bought", 30)])
         self.assertEqual((state["status"], state["stock_est"]), ("ok", 50))
 
     def test_mixed_quantities_on_one_item_add_up(self):
         # "5pcs", then "2x5pcs"
         events = [ev("bought", 5), ev("bought", 10, packs=2, units_per_pack=5)]
-        self.assertEqual(model.replay(events, pack_size=5)["stock_est"], 15)
+        self.assertEqual(replay(events, pack_size=5)["stock_est"], 15)
 
     def test_bought_with_an_unknown_quantity_marks_ok_without_guessing_stock(self):
-        state = model.replay([ev("bought")])
+        state = replay([ev("bought")])
         self.assertEqual((state["status"], state["stock_est"]), ("ok", None))
 
     def test_finished_marks_out_and_empties_stock(self):
-        state = model.replay([ev("bought", 20), ev("finished")])
+        state = replay([ev("bought", 20), ev("finished")])
         self.assertEqual((state["status"], state["stock_est"]), ("out", 0))
 
     def test_buying_after_running_out_restocks(self):
-        state = model.replay([ev("finished"), ev("bought", 10)])
+        state = replay([ev("finished"), ev("bought", 10)])
         self.assertEqual((state["status"], state["stock_est"]), ("ok", 10))
 
     def test_used_takes_the_amount_off_the_stock(self):
         # 180 packets of 6, then 90 packets used.
-        state = model.replay(
+        state = replay(
             [ev("bought", 540), ev("bought", 540), ev("used", 540)], pack_size=6
         )
         self.assertEqual((state["status"], state["stock_est"]), ("ok", 540))
 
     def test_used_down_to_a_pack_or_less_is_low_and_down_to_nothing_is_out(self):
         self.assertEqual(
-            model.replay([ev("bought", 30), ev("used", 20)], pack_size=10)["status"],
+            replay([ev("bought", 30), ev("used", 20)], pack_size=10)["status"],
             "low",
         )
         self.assertEqual(
-            model.replay([ev("bought", 30), ev("used", 25)], pack_size=10)["stock_est"],
+            replay([ev("bought", 30), ev("used", 25)], pack_size=10)["stock_est"],
             5,
         )
-        state = model.replay([ev("bought", 30), ev("used", 30)], pack_size=10)
+        state = replay([ev("bought", 30), ev("used", 30)], pack_size=10)
         self.assertEqual((state["status"], state["stock_est"]), ("out", 0))
 
     def test_using_more_than_there_is_stops_at_nothing_left(self):
-        state = model.replay([ev("bought", 30), ev("used", 50)])
+        state = replay([ev("bought", 30), ev("used", 50)])
         self.assertEqual((state["status"], state["stock_est"]), ("out", 0))
 
     def test_used_with_no_stock_figure_changes_nothing(self):
         self.assertEqual(
-            model.replay([ev("used", 5)]),
+            replay([ev("used", 5)]),
             {
                 "status": None,
                 "stock_est": None,
                 "last_event_at": "2026-10-09T10:00:00Z",
             },
         )
-        state = model.replay([ev("bought", 30), ev("used")])
+        state = replay([ev("bought", 30), ev("used")])
         self.assertEqual((state["status"], state["stock_est"]), ("ok", 30))
 
     def test_buying_after_using_adds_to_what_was_left(self):
         self.assertEqual(
-            model.replay([ev("bought", 30), ev("used", 20), ev("bought", 30)])[
-                "stock_est"
-            ],
+            replay([ev("bought", 30), ev("used", 20), ev("bought", 30)])["stock_est"],
             40,
         )
 
     def test_opened_last_leaves_one_pack_marked_low(self):
-        state = model.replay([ev("bought", 40), ev("opened_last")], pack_size=10)
+        state = replay([ev("bought", 40), ev("opened_last")], pack_size=10)
         self.assertEqual((state["status"], state["stock_est"]), ("low", 10))
 
     def test_opened_last_without_a_pack_size_keeps_the_stock_figure(self):
-        state = model.replay([ev("bought", 40), ev("opened_last")])
+        state = replay([ev("bought", 40), ev("opened_last")])
         self.assertEqual((state["status"], state["stock_est"]), ("low", 40))
 
     def test_stock_count_sets_stock_directly(self):
         self.assertEqual(
-            model.replay([ev("bought", 90), ev("stock_count", 30)])["stock_est"], 30
+            replay([ev("bought", 90), ev("stock_count", 30)])["stock_est"], 30
         )
 
     def test_stock_count_of_one_pack_or_less_is_low(self):
-        self.assertEqual(
-            model.replay([ev("stock_count", 30)], pack_size=10)["status"], "ok"
-        )
-        self.assertEqual(
-            model.replay([ev("stock_count", 10)], pack_size=10)["status"], "low"
-        )
-        self.assertEqual(model.replay([ev("stock_count", 3)])["status"], "ok")
-        self.assertEqual(model.replay([ev("stock_count", 1)])["status"], "low")
+        self.assertEqual(replay([ev("stock_count", 30)], pack_size=10)["status"], "ok")
+        self.assertEqual(replay([ev("stock_count", 10)], pack_size=10)["status"], "low")
+        self.assertEqual(replay([ev("stock_count", 3)])["status"], "ok")
+        self.assertEqual(replay([ev("stock_count", 1)])["status"], "low")
 
     def test_stock_count_without_a_number_changes_nothing(self):
-        state = model.replay([ev("bought", 20), ev("stock_count")])
+        state = replay([ev("bought", 20), ev("stock_count")])
         self.assertEqual((state["status"], state["stock_est"]), ("ok", 20))
 
     def test_still_have_and_price_check_do_not_change_stock(self):
-        state = model.replay(
-            [ev("finished"), ev("still_have"), ev("price_check", 3000)]
-        )
+        state = replay([ev("finished"), ev("still_have"), ev("price_check", 3000)])
         self.assertEqual((state["status"], state["stock_est"]), ("out", 0))
 
     def test_price_check_alone_leaves_status_unknown(self):
-        self.assertIsNone(model.replay([ev("price_check", 3000)])["status"])
+        self.assertIsNone(replay([ev("price_check", 3000)])["status"])
 
     def test_last_event_time_is_the_newest_event(self):
-        state = model.replay(
+        state = replay(
             [
                 ev("bought", 1, "2026-10-01T00:00:00Z"),
                 ev("finished", at="2026-10-09T00:00:00Z"),
@@ -129,8 +136,8 @@ class ReplayTest(unittest.TestCase):
 
     def test_dropping_the_last_event_restores_the_earlier_state(self):
         events = [ev("bought", 20), ev("finished")]
-        self.assertEqual(model.replay(events)["status"], "out")
-        undone = model.replay(events[:-1])
+        self.assertEqual(replay(events)["status"], "out")
+        undone = replay(events[:-1])
         self.assertEqual((undone["status"], undone["stock_est"]), ("ok", 20))
 
 
@@ -143,12 +150,12 @@ class BrandsLeftTest(unittest.TestCase):
     ]
 
     def left(self, *later, pack_size=None):
-        return model.brands_left(self.KLEENEX_THEN_SCOTT + list(later), pack_size)
+        return brands_left(self.KLEENEX_THEN_SCOTT + list(later), pack_size)
 
     def test_nothing_bought_means_nothing_left(self):
-        self.assertEqual(model.brands_left([]), [])
+        self.assertEqual(brands_left([]), [])
         self.assertEqual(
-            model.brands_left([ev("used", 5), ev("still_have"), ev("bought")]), []
+            brands_left([ev("used", 5), ev("still_have"), ev("bought")]), []
         )
 
     def test_purchases_add_up_per_brand_oldest_first_with_no_brand_last(self):
@@ -159,7 +166,7 @@ class BrandsLeftTest(unittest.TestCase):
             ev("bought", 800, brand="SHOKUBUTSU"),
         ]
         self.assertEqual(
-            model.brands_left(events),
+            brands_left(events),
             [("Shokubutsu", 2400), ("半亩花田", 800), (None, 800)],
         )
 
@@ -195,7 +202,7 @@ class BrandsLeftTest(unittest.TestCase):
             self.left(ev("stock_count", 60)),
             [("Kleenex", 20), ("Scott", 30), (None, 10)],
         )
-        self.assertEqual(model.brands_left([ev("stock_count", 12)]), [(None, 12)])
+        self.assertEqual(brands_left([ev("stock_count", 12)]), [(None, 12)])
 
     def test_a_count_that_names_a_brand_is_all_that_brand(self):
         self.assertEqual(
@@ -207,17 +214,17 @@ class BrandsLeftTest(unittest.TestCase):
         self.assertEqual(self.left(ev("opened_last")), [("Kleenex", 20), ("Scott", 30)])
 
     def test_older_entries_without_a_stored_total_count_too(self):
-        old = {
-            "action": "bought",
-            "packs": 2,
-            "units_per_pack": 10,
-            "brand": "Kleenex",
-            "at": "2026-10-01T00:00:00Z",
-        }
+        old = Event.from_record(
+            {
+                "action": "bought",
+                "packs": 2,
+                "units_per_pack": 10,
+                "brand": "Kleenex",
+                "at": "2026-10-01T00:00:00Z",
+            }
+        )
         self.assertEqual(
-            model.brands_left(
-                [old, ev("bought", brand="Scott", packs=1)], pack_size=10
-            ),
+            brands_left([old, ev("bought", brand="Scott", packs=1)], pack_size=10),
             [("Kleenex", 20), ("Scott", 10)],
         )
 
@@ -244,8 +251,8 @@ class BrandsLeftTest(unittest.TestCase):
                 )
                 for _ in range(chooser.randint(0, 12))
             ]
-            left = model.brands_left(events, pack_size)
-            stock = model.replay(events, pack_size)["stock_est"]
+            left = brands_left(events, pack_size)
+            stock = replay(events, pack_size)["stock_est"]
             self.assertAlmostEqual(
                 sum(amount for _, amount in left), stock or 0, places=6, msg=events
             )
@@ -267,7 +274,7 @@ class StocktakeTest(unittest.TestCase):
     )
 
     def stock(self, *events, pack_size=None):
-        return model.replay(list(events), pack_size)["stock_est"]
+        return replay(list(events), pack_size)["stock_est"]
 
     def test_the_lines_of_one_message_add_up_brand_by_brand(self):
         events = [
@@ -279,7 +286,7 @@ class StocktakeTest(unittest.TestCase):
         ]
         self.assertEqual(self.stock(*events), 2625)
         self.assertEqual(
-            model.brands_left(events), [("Dove", 1000), ("半亩花田", 1150), (None, 475)]
+            brands_left(events), [("Dove", 1000), ("半亩花田", 1150), (None, 475)]
         )
 
     def test_messages_that_day_about_other_brands_add_to_the_count(self):
@@ -292,7 +299,7 @@ class StocktakeTest(unittest.TestCase):
         ]
         self.assertEqual(self.stock(*events), 4150)
         self.assertEqual(
-            model.brands_left(events),
+            brands_left(events),
             [("na", 2750), ("nard", 500), ("ScalpScience", 500), ("Fairo", 400)],
         )
 
@@ -303,7 +310,7 @@ class StocktakeTest(unittest.TestCase):
             for line, qty in enumerate([1600, 1600, 1600, 400])
         ]
         self.assertEqual(self.stock(first, *again), 5200)
-        self.assertEqual(model.brands_left([first, *again]), [("Lux", 5200)])
+        self.assertEqual(brands_left([first, *again]), [("Lux", 5200)])
 
     def test_another_few_add_to_what_is_there(self):
         first = counted(1600, 7, brand="Lux", at="2026-11-03T03:58:59Z")
@@ -333,7 +340,7 @@ class StocktakeTest(unittest.TestCase):
         ]
         self.assertEqual(self.stock(*events), 2100)
         self.assertEqual(
-            model.brands_left(events), [("Dove", 1000), ("qise", 800), (None, 300)]
+            brands_left(events), [("Dove", 1000), ("qise", 800), (None, 300)]
         )
 
     def test_the_first_count_of_a_new_day_replaces_everything(self):
@@ -363,9 +370,9 @@ class StocktakeTest(unittest.TestCase):
 
     def test_status_follows_the_whole_count(self):
         first = counted(400, 7, 0, "Lux")
-        self.assertEqual(model.replay([first], pack_size=400)["status"], "low")
+        self.assertEqual(replay([first], pack_size=400)["status"], "low")
         self.assertEqual(
-            model.replay([first, counted(400, 7, 1, "Lux")], pack_size=400)["status"],
+            replay([first, counted(400, 7, 1, "Lux")], pack_size=400)["status"],
             "ok",
         )
 
@@ -401,9 +408,9 @@ class StocktakeTest(unittest.TestCase):
                             sk=f"{at}#{update_id}#{line}",
                         )
                     )
-            events.sort(key=lambda event: event["sk"])
-            left = model.brands_left(events, 10)
-            stock = model.replay(events, 10)["stock_est"]
+            events.sort(key=lambda event: event.sk)
+            left = brands_left(events, 10)
+            stock = replay(events, 10)["stock_est"]
             self.assertAlmostEqual(
                 sum(amount for _, amount in left), stock or 0, places=6, msg=events
             )
@@ -414,23 +421,25 @@ class OlderEventsTest(unittest.TestCase):
     """Events recorded before qty was stored only have packs and a pack size."""
 
     def test_quantity_is_packs_times_size(self):
-        old = {
-            "action": "bought",
-            "packs": 2,
-            "units_per_pack": 10,
-            "at": "2026-10-09T14:56:00Z",
-        }
+        old = Event.from_record(
+            {
+                "action": "bought",
+                "packs": 2,
+                "units_per_pack": 10,
+                "at": "2026-10-09T14:56:00Z",
+            }
+        )
         self.assertEqual(model.event_qty(old), 20)
-        self.assertEqual(model.replay([old])["stock_est"], 20)
+        self.assertEqual(replay([old])["stock_est"], 20)
 
     def test_packs_alone_use_the_items_pack_size_when_there_is_one(self):
-        old = {"action": "bought", "packs": 2}
+        old = Event.from_record({"action": "bought", "at": AT, "packs": 2})
         self.assertIsNone(model.event_qty(old))
         self.assertEqual(model.event_qty(old, pack_size=5), 10)
 
     def test_stored_qty_wins(self):
         self.assertEqual(
-            model.event_qty({"qty": 7, "packs": 2, "units_per_pack": 10}), 7
+            model.event_qty(ev("bought", 7, packs=2, units_per_pack=10)), 7
         )
 
 
@@ -475,7 +484,7 @@ class ExpiryOrderTest(unittest.TestCase):
             self.lux(400, 8, 3, "2028-03-01", description="rose"),
         ]
         self.assertEqual(
-            model.batches_left(events),
+            batches_left(events),
             [
                 {
                     "brand": "Lux",
@@ -514,19 +523,17 @@ class ExpiryOrderTest(unittest.TestCase):
             ev("bought", 500, brand="opos", expires_on="2027-05-31", sk="a#2#0"),
             ev("used", 600, sk="a#3#0"),
         ]
-        self.assertEqual(model.brands_left(events), [("Dove", 900)])
+        self.assertEqual(brands_left(events), [("Dove", 900)])
         # A used entry that names a brand still takes that brand first.
         events[-1] = ev("used", 600, brand="Dove", sk="a#3#0")
-        self.assertEqual(model.brands_left(events), [("Dove", 400), ("opos", 500)])
+        self.assertEqual(brands_left(events), [("Dove", 400), ("opos", 500)])
 
     def test_the_size_of_a_pack_is_kept_or_worked_out(self):
         events = [
             ev("bought", 1100, packs=2, brand="na", sk="a#1#0"),
             ev("bought", 750, sk="a#2#0"),
         ]
-        self.assertEqual(
-            [batch["size"] for batch in model.batches_left(events)], [550, None]
-        )
+        self.assertEqual([batch["size"] for batch in batches_left(events)], [550, None])
 
 
 class OneBrandTest(unittest.TestCase):
@@ -539,15 +546,15 @@ class OneBrandTest(unittest.TestCase):
 
     def test_a_brand_that_ran_out_takes_only_its_own(self):
         events = self.STOCK + [ev("finished", brand="aesop", sk="c#3#0")]
-        self.assertEqual(model.brands_left(events, 400), [("Lux", 5200)])
-        self.assertEqual(model.replay(events, 400)["status"], "ok")
+        self.assertEqual(brands_left(events, 400), [("Lux", 5200)])
+        self.assertEqual(replay(events, 400)["status"], "ok")
 
     def test_running_out_with_no_brand_is_everything(self):
-        state = model.replay(self.STOCK + [ev("finished", sk="c#3#0")], 400)
+        state = replay(self.STOCK + [ev("finished", sk="c#3#0")], 400)
         self.assertEqual((state["status"], state["stock_est"]), ("out", 0))
 
     def test_the_last_brand_there_running_out_is_out(self):
-        state = model.replay(
+        state = replay(
             [
                 ev("bought", 500, brand="Aesop", sk="b#2#0"),
                 ev("finished", brand="Aesop", sk="c#3#0"),
@@ -561,14 +568,12 @@ class OneBrandTest(unittest.TestCase):
             ev("bought", 1200, brand="Dettol", sk="b#2#0"),
             ev("opened_last", brand="Dettol", sk="c#3#0"),
         ]
-        self.assertEqual(
-            model.brands_left(events, 400), [("Lux", 1600), ("Dettol", 400)]
-        )
-        self.assertEqual(model.replay(events, 400)["status"], "ok")
+        self.assertEqual(brands_left(events, 400), [("Lux", 1600), ("Dettol", 400)])
+        self.assertEqual(replay(events, 400)["status"], "ok")
 
     def test_a_brand_that_is_not_there_changes_nothing(self):
         events = self.STOCK + [ev("finished", brand="Dettol", sk="c#3#0")]
-        self.assertEqual(model.replay(events, 400)["stock_est"], 5700)
+        self.assertEqual(replay(events, 400)["stock_est"], 5700)
 
 
 if __name__ == "__main__":

@@ -5,13 +5,13 @@ from unittest import mock
 
 from fakes import FakeTable, entries
 
-import ai
-import apply
-import buttons
-import replies
-import store
+from ai import calls
+from bot import buttons, replies
+from common.datatypes import Sender
+from ledger import apply
+from storage import store
 
-MEI = {"id": 42, "name": "Mei"}
+MEI = Sender(42, "Mei")
 AT = "2026-10-09T10:00:00Z"
 CHAT = -1001234567890
 MESSAGE_ID = 55
@@ -33,9 +33,9 @@ class ButtonTestCase(unittest.TestCase):
         patches = [
             mock.patch.object(store, "_table", self.table),
             mock.patch.object(
-                ai,
+                calls,
                 "match_item",
-                return_value=ai.ItemMatch("face-masks", "Face masks", "piece"),
+                return_value=calls.ItemMatch("face-masks", "Face masks", "piece"),
             ),
             mock.patch.object(buttons.telegram_api, "answer_callback_query"),
             mock.patch.object(buttons.telegram_api, "edit_buttons"),
@@ -55,13 +55,14 @@ class ButtonTestCase(unittest.TestCase):
 
     def guess(self, text="+ hand masks 10 pcs $1.45 from taobao", update_id=5):
         """Record a guessed match and return its button rows."""
-        return apply.apply_entries(
+        applied = apply.apply_entries(
             entries(text),
             items=store.list_items(),
             sender=MEI,
             update_id=update_id,
             at=AT,
-        )[2]
+        )
+        return buttons.confirm_rows(applied, update_id)
 
     def tap(self, data, rows=()):
         callback = {
@@ -97,7 +98,7 @@ class MatchConfirmationTest(ButtonTestCase):
         self.assertEqual(self.toast(), ("cb1", "Made a new item: Hand masks"))
         self.assertEqual(store.list_events("face-masks"), [])
         (event,) = store.list_events("hand-masks")
-        self.assertEqual((event["qty"], event["store"]), (10, "Taobao"))
+        self.assertEqual((event.qty, event.store), (10, "Taobao"))
         self.assertEqual(self.table.keys("PEND#"), [])
         self.edit.assert_called_once_with(CHAT, MESSAGE_ID, [])
 

@@ -4,7 +4,7 @@ import unittest
 
 import fakes  # noqa: F401  (puts src/ on sys.path)
 
-import matcher
+from parsing import matcher
 
 
 def item(item_id, name, *aliases):

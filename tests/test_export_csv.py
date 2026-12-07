@@ -10,9 +10,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from fakes import FakeTable
+from fakes import FakeTable, put_event
 
-import store
+from storage import store
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -55,7 +55,7 @@ class ExportCsvTest(unittest.TestCase):
                 "aliases": [],
             }
         )
-        store.put_event(
+        put_event(
             "hand-wash",
             "2026-11-03T06:00:00Z#120#2",
             {
@@ -75,7 +75,7 @@ class ExportCsvTest(unittest.TestCase):
                 "parse_path": "ai_full",
             },
         )
-        store.put_event(
+        put_event(
             "hand-wash",
             "2026-11-03T06:00:00Z#120#10",
             {
@@ -88,7 +88,7 @@ class ExportCsvTest(unittest.TestCase):
                 "at": "2026-11-03T06:00:00Z",
             },
         )
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-11-03T02:00:00Z#110#0",
             {
@@ -107,7 +107,7 @@ class ExportCsvTest(unittest.TestCase):
                 "logged_at": "2026-11-03T02:00:00Z",
             },
         )
-        store.put_event(
+        put_event(
             "old-item",
             "2026-10-09T15:39:19Z#75#0",
             {  # its item record is gone
@@ -215,7 +215,7 @@ class ExportCsvTest(unittest.TestCase):
         )
 
     def test_a_foreign_price_keeps_its_sgd_value_and_rate(self):
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-11-13T02:00:00Z#130#0",
             {
@@ -304,7 +304,7 @@ class ExportCsvTest(unittest.TestCase):
     def test_never_overwrites_an_earlier_export(self):
         self.export()
         written = (self.out / f"{STEM}.csv").read_bytes()
-        store.put_event(
+        put_event(
             "toilet-paper",
             "2026-11-04T07:00:00Z#130#0",
             {"action": "finished", "at": "2026-11-04T07:00:00Z"},
@@ -394,7 +394,7 @@ class ScheduleTest(unittest.TestCase):
         self.assertTrue(export_csv.export_due(self.out, date(2026, 11, 20)))
 
     def test_not_due_reads_nothing_from_aws(self):
-        self.backup(f"cellar-{datetime.now(export_csv.pricing.SGT):%Y-%m-%d}-0000")
+        self.backup(f"cellar-{datetime.now(export_csv.timeutil.SGT):%Y-%m-%d}-0000")
         argv = ["export_csv.py", "--if-due", "--out", str(self.out)]
         with (
             mock.patch.object(sys, "argv", argv),
@@ -415,7 +415,7 @@ class StoreScanTest(unittest.TestCase):
     def test_all_records_returns_plain_numbers_and_the_keys(self):
         table = FakeTable()
         with mock.patch.object(store, "_table", table):
-            store.put_event(
+            put_event(
                 "rice",
                 "2026-11-03T02:00:00Z#1#0",
                 {"action": "bought", "qty": 5000, "total_price": 12.5},
@@ -426,6 +426,7 @@ class StoreScanTest(unittest.TestCase):
             {
                 "pk": "EVT#rice",
                 "sk": "2026-11-03T02:00:00Z#1#0",
+                "at": "2026-11-03T02:00:00Z",
                 "action": "bought",
                 "qty": 5000,
                 "total_price": 12.5,
