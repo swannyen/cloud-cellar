@@ -26,6 +26,8 @@ The design and the phase-by-phase build plan are in [PLAN.md](PLAN.md).
 - takes back what it was taught with `/forget alias|brand|unit|store <name>`. Entries are never removed by it; forgetting a brand also takes that brand off the entries that carry it, since the bot knows brands from those too,
 - takes the date of an old receipt on any entry line, always day first: `+ rice 5kg $12 @ntuc on 15/09/2026`. The reply spells the date out, and a date to come or one it can't read records nothing and shows the format,
 - says how each price compares with earlier ones (first, best, good, typical or above usual), on `+` and `?` lines alike, and answers `/price <item>` with the best, usual and latest prices. Every entry is a true log and counts towards stock, but repeats of one price on one day count as one price.
+- answers `/price <item> <amount>` (`/price toilet paper 30 rolls`, `/price dish soap 1L`, `/price rice 2x5kg`) with what that much would cost at each of those prices, so sizes bought at different shops compare directly. The amount is read as on an entry line: a number on its own is packs, so it needs the item's pack size, and without one the reply asks for the amount or the size instead of guessing.
+- answers `/price <brand> <item>` (or the brand last, and with an amount too) with that brand's prices only. The brand has to be one the bot knows, as on entry lines.
 
 **Phase 4, prices in other currencies, is deployed (14 Nov 2026)** (moved ahead of the daily message on 13 Nov 2026):
 

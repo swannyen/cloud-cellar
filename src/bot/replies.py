@@ -1,5 +1,6 @@
 """Message text the bot sends (PLAN.md §4.4)."""
 
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from common import settings
@@ -57,6 +58,8 @@ See what's there:
 /list toilet paper — one item: how much is left, and of which brands
 /items — the same items with their IDs and pack sizes
 /price toilet paper — one item's best, usual and latest prices
+/price toilet paper 30 rolls — what that much costs at those prices (also 500ml, 3 packs, 2x10)
+/price kleenex toilet paper — the same, for one brand
 /use body wash — which one to use next: the one that expires first
 /listbrands — brands on what we've bought
 /stats — how many lines needed AI this month
@@ -92,7 +95,9 @@ UNIT_USAGE = "Use it like this: /unit sticks = pcs"
 BRAND_USAGE = "Use it like this: /brand kans"
 LIST_USAGE = "Use it like this: /list toilet paper — for how much is left and of which brands. /listitems shows everything."
 PRICE_USAGE = (
-    "Use it like this: /price toilet paper — for its best, usual and latest prices."
+    "Use it like this: /price toilet paper — for its best, usual and latest prices. "
+    "Add an amount for what that much costs: /price toilet paper 30 rolls — "
+    "or a brand for its prices only: /price kleenex toilet paper"
 )
 RENAME_USAGE = "Use it like this: /rename dish soap = dishwashing liquid"
 FORGET_USAGE = (
@@ -295,7 +300,9 @@ def home_line(in_home, base_unit) -> str:
         how = "more than twice"
     else:
         how = f"{round((ratio - 1) * 100)}% above"
-    return f"{text}, {how} your best {home} price ({_price_at(best, base_unit)})."
+    return (
+        f"{text}, {how} your best {home} price ({_price_at(best, Measure(base_unit))})."
+    )
 
 
 def rate_line(event) -> str:
@@ -418,7 +425,7 @@ def price_verdict(verdict, base_unit, code=None) -> str:
     named = f" {code}" if foreign else ""
     if kind == pricing.FIRST:
         return f"First{named} price recorded."
-    best = _price_at(verdict["best"], base_unit, code)
+    best = _price_at(verdict["best"], Measure(base_unit), code)
     if kind == pricing.BEST:
         if verdict["price"] < verdict["best"]["unit_price"]:
             return f"🔥 Best{named} price yet. It was {best}."
@@ -437,35 +444,50 @@ def price_verdict(verdict, base_unit, code=None) -> str:
     return f"Typical{named} price. Best seen: {best}."
 
 
-def price_book(item, by_currency, cheapest=None) -> str:
+@dataclass(frozen=True)
+class Measure:
+    """How /price shows a unit price: per unit ("$0.65/roll"), or what `amount` base units cost."""
+
+    base_unit: str
+    amount: float | None = None
+
+    def show(self, value, code=None) -> str:
+        """A unit price in the currency, shown this way."""
+        if self.amount is None:
+            return unit_price(value, self.base_unit, code)
+        return money(value * self.amount, code)
+
+
+def price_book(item, by_currency, cheapest=None, amount=None, brand=None) -> str:
     """The /price reply. by_currency is [(currency, PriceBook.points in it)], the base currency first.
 
     Each currency is listed on its own, since prices are only compared within
     one. cheapest is PriceBook.cheapest_anywhere, shown when a foreign price has a
-    base-currency value to compare by.
+    base-currency value to compare by. With amount (an Amount), every price is
+    shown as what that amount would cost at it, instead of per unit. With brand,
+    the prices are that brand's only, and the heading says so.
     """
-    unit = item["base_unit"]
+    measure = Measure(item["base_unit"], amount.qty if amount else None)
     home = settings.get().home_currency
     by_currency = [(code, points) for code, points in by_currency if points]
+    name = f"{item['name']} ({brand})" if brand else item["name"]
     if not by_currency:
-        return f"No prices for {item['name']} in the last 12 months."
-    lines = [f"{item['name']}: prices over the last 12 months"]
+        every = f" /price {item['name'].lower()} shows every brand." if brand else ""
+        return f"No prices for {name} in the last 12 months.{every}"
+    about = f", {_asked_amount(amount, item['base_unit'])}, at" if amount else ":"
+    lines = [f"{name}{about} prices over the last 12 months"]
     if by_currency[0][0] != home:
         lines.append(f"No {home} prices.")
     for code, points in by_currency:
         if code != home:
             lines.append(f"In {code}:")
         best = pricing.best_point(points)
-        lines.append(
-            f"Best: {_price_at(best, unit, code)}, {_day(best['day'])}{_home_value(best, unit, code)}"
-        )
+        lines.append(f"Best: {_price_on(best, measure, code)}")
         if len(points) > 1:
-            lines.append(
-                f"Usual: {unit_price(pricing.usual_price(points), unit, code)}"
-            )
+            lines.append(f"Usual: {measure.show(pricing.usual_price(points), code)}")
         lines.append("Latest:")
         lines += [
-            _price_line(point, unit, code)
+            _price_line(point, measure, code)
             for point in reversed(points[-LATEST_PRICES:])
         ]
     foreign_values = [
@@ -477,13 +499,46 @@ def price_book(item, by_currency, cheapest=None) -> str:
     if cheapest and any(value is not None for value in foreign_values):
         code = cheapest["currency"]
         lines.append(
-            f"Cheapest anywhere, in {home}: {_price_at(cheapest, unit, code)}, {_day(cheapest['day'])}"
-            f"{_home_value(cheapest, unit, code)}"
+            f"Cheapest anywhere, in {home}: {_price_on(cheapest, measure, code)}"
         )
     return "\n".join(lines)
 
 
-def _price_line(point, base_unit, code=None) -> str:
+def _price_on(point, measure, code) -> str:
+    """ "$0.65/roll at Giant, 6 Oct", with the base-currency value after a foreign price."""
+    home_value = _home_value(point, measure, code)
+    return f"{_price_at(point, measure, code)}, {_day(point['day'])}{home_value}"
+
+
+def _asked_amount(amount, base_unit) -> str:
+    """What /price was asked about: "500 ml", "3 packs (30 rolls)", "2 packs × 10 rolls (20 rolls)"."""
+    total = quantity(amount.qty, base_unit)
+    if not amount.packs:
+        return total
+    if amount.units_per_pack:
+        return f"{_packs(amount.packs)} × {quantity(amount.units_per_pack, base_unit)} ({total})"
+    return f"{_packs(amount.packs)} ({total})"
+
+
+def price_amount_problem(item, problem, asked) -> str:
+    """Why /price can't work out the amount asked about: a wrong unit, or packs of no known size."""
+    name, unit = item["name"], item["base_unit"]
+    size, word = _EXAMPLES[unit]
+    if problem is Problem.WRONG_UNIT:
+        measured = (
+            "by weight or volume" if unit in ("g", "ml") else f"in {_COUNT_UNITS[unit]}"
+        )
+        example = f"{size * 2}{word}"
+        return f"{name} is measured {measured}. Ask for an amount like {example}, or in packs."
+    count = _number(asked.packs) if asked.packs else size * 2
+    return (
+        f"I don't know how many {_UNIT_NAMES[unit]} are in a pack of {name}. "
+        f"Ask for an amount, like /price {name.lower()} {count}{word}, "
+        f"or give the pack size, like /price {name.lower()} 2x{size}{word}."
+    )
+
+
+def _price_line(point, measure, code=None) -> str:
     """One line of /price: "• 9 Oct: $0.15/piece at Taobao, paid, logged twice"."""
     count = point["entries"]
     logged = (
@@ -492,22 +547,23 @@ def _price_line(point, base_unit, code=None) -> str:
         else ", logged twice" if count == 2 else f", logged {count} times"
     )
     paid = "paid" if point["paid"] else "seen"
-    return f"• {_day(point['day'])}: {_price_at(point, base_unit, code)}{_home_value(point, base_unit, code)}, {paid}{logged}"
+    home_value = _home_value(point, measure, code)
+    return f"• {_day(point['day'])}: {_price_at(point, measure, code)}{home_value}, {paid}{logged}"
 
 
-def _home_value(point, base_unit, code) -> str:
+def _home_value(point, measure, code) -> str:
     """ " (≈ $0.10/100 g)" after a foreign price with a base-currency value; "" otherwise."""
     if (
         code in (None, settings.get().home_currency)
         or point.get("unit_price_home") is None
     ):
         return ""
-    return f" (≈ {unit_price(point['unit_price_home'], base_unit)})"
+    return f" (≈ {measure.show(point['unit_price_home'])})"
 
 
-def _price_at(point, base_unit, code=None) -> str:
+def _price_at(point, measure, code=None) -> str:
     store = f" at {point['store']}" if point["store"] else ""
-    return unit_price(point["unit_price"], base_unit, code) + store
+    return measure.show(point["unit_price"], code) + store
 
 
 def _day(day) -> str:

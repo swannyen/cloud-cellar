@@ -1032,6 +1032,158 @@ class PriceCommandTest(CommandTestCase):
 
     def test_help_mentions_it(self):
         self.assertIn("/price", replies.HELP)
+        self.assertIn("/price toilet paper 30 rolls", replies.HELP)
+
+
+class PriceForAnAmountTest(CommandTestCase):
+    """/price <item> <amount>: what that much would cost at each price."""
+
+    price = PriceCommandTest.price
+    log = PriceCommandTest.log
+
+    def setUp(self):
+        super().setUp()
+        self.log("+ toilet paper 2x10 $12.90 @fairprice", 5)
+        self.log("+ toilet paper 3x10 $16.50 @giant", 6)
+
+    def test_every_price_is_shown_as_what_the_amount_costs(self):
+        self.assertEqual(
+            self.price("/price toilet paper 60 rolls"),
+            "\n".join(
+                [
+                    "Toilet paper, 60 rolls, at prices over the last 12 months",
+                    "Best: $33.00 at Giant, 6 Oct",
+                    "Usual: $35.85",
+                    "Latest:",
+                    "• 6 Oct: $33.00 at Giant, paid",
+                    "• 5 Oct: $38.70 at FairPrice, paid",
+                ]
+            ),
+        )
+
+    def test_packs_go_by_the_pack_size_on_record(self):
+        said = self.price("/price toilet paper 3")
+        self.assertTrue(said.startswith("Toilet paper, 3 packs (30 rolls), at prices"))
+        self.assertIn("Best: $16.50 at Giant", said)
+        self.assertEqual(said, self.price("/price toilet paper 3 packs"))
+
+    def test_packs_with_their_size(self):
+        said = self.price("/price toilet paper 2x12")
+        self.assertTrue(
+            said.startswith("Toilet paper, 2 packs × 12 rolls (24 rolls), at prices")
+        )
+        self.assertIn("Best: $13.20 at Giant", said)
+
+    def test_a_weight_or_volume_in_any_unit(self):
+        self.record("+ dish soap 2x500ml $5")
+        said = self.price("/price dish soap 1.5L")
+        self.assertTrue(said.startswith("Dishwashing liquid, 1.5 L, at prices"))
+        self.assertIn("Best: $7.50", said)
+        # 1 ml is close enough to 1 g, as on entry lines.
+        self.assertIn("Best: $2.50", self.price("/price dish soap 500g"))
+
+    def test_the_wrong_kind_of_unit_says_how_the_item_is_measured(self):
+        self.record("+ dish soap 2x500ml $5")
+        self.assertEqual(
+            self.price("/price dish soap 3 rolls"),
+            "Dishwashing liquid is measured by weight or volume. Ask for an amount like 2L, or in packs.",
+        )
+        self.assertEqual(
+            self.price("/price toilet paper 2kg"),
+            "Toilet paper is measured in rolls. Ask for an amount like 20rolls, or in packs.",
+        )
+
+    def test_packs_of_an_unknown_size_are_not_guessed(self):
+        self.add_item("facial-wipes", "Facial wipes", "piece")
+        self.log("? facial wipes 25 pieces $4 @swanson", 7)
+        self.assertEqual(
+            self.price("/price facial wipes 100"),
+            "I don't know how many pieces are in a pack of Facial wipes. "
+            "Ask for an amount, like /price facial wipes 100pcs, "
+            "or give the pack size, like /price facial wipes 2x5pcs.",
+        )
+        self.assertIn("Best: $16.00", self.price("/price facial wipes 100pcs"))
+
+    def test_an_item_named_with_a_number_is_found_first(self):
+        self.add_item("100-plus", "100 Plus", "ml")
+        self.assertEqual(
+            self.price("/price 100 plus"),
+            "No prices for 100 Plus in the last 12 months.",
+        )
+
+    def test_an_unknown_item_is_named_without_the_amount(self):
+        self.assertEqual(
+            self.price("/price caviar 2kg"), replies.unknown_item("caviar")
+        )
+
+    def test_words_that_cant_be_read_get_the_usage(self):
+        for text in (
+            "/price 500ml",
+            "/price toilet paper $5",
+            "/price toilet paper 2 3",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.price(text), replies.PRICE_USAGE)
+
+
+class PriceForABrandTest(CommandTestCase):
+    """/price <brand> <item>: only that brand's prices."""
+
+    price = PriceCommandTest.price
+    log = PriceCommandTest.log
+
+    def setUp(self):
+        super().setUp()
+        commands.handle("/brand kleenex", MEI, NOW)
+        commands.handle("/brand scott", MEI, NOW)
+        self.log("+ kleenex toilet paper 2x10 $12.90 @fairprice", 4)
+        self.log("+ kleenex toilet paper 2x10 $11 @giant", 5)
+        self.log("+ scott toilet paper 3x10 $9 @giant", 6)
+        self.log("+ toilet paper 1x10 $3 @sheng siong", 7)
+
+    def test_only_the_brands_prices_count(self):
+        self.assertEqual(
+            self.price("/price kleenex toilet paper"),
+            "\n".join(
+                [
+                    "Toilet paper (kleenex): prices over the last 12 months",
+                    "Best: $0.55/roll at Giant, 5 Oct",
+                    "Usual: $0.60/roll",
+                    "Latest:",
+                    "• 5 Oct: $0.55/roll at Giant, paid",
+                    "• 4 Oct: $0.65/roll at FairPrice, paid",
+                ]
+            ),
+        )
+        # Every brand, and entries with none, as before.
+        self.assertIn("Best: $0.30/roll", self.price("/price toilet paper"))
+
+    def test_the_brand_can_go_last_and_take_an_amount(self):
+        said = self.price("/price toilet paper scott 30 rolls")
+        self.assertTrue(
+            said.startswith(
+                "Toilet paper (scott), 30 rolls, at prices over the last 12 months"
+            )
+        )
+        self.assertIn("Best: $9.00 at Giant, 6 Oct", said)
+        self.assertEqual(said, self.price("/price Scott toilet paper 30 rolls"))
+
+    def test_a_brand_with_no_prices_says_so(self):
+        commands.handle("/brand cottonelle", MEI, NOW)
+        self.assertEqual(
+            self.price("/price cottonelle toilet paper"),
+            "No prices for Toilet paper (cottonelle) in the last 12 months. "
+            "/price toilet paper shows every brand.",
+        )
+
+    def test_an_unknown_brand_is_not_guessed(self):
+        self.assertEqual(
+            self.price("/price andrex toilet paper"),
+            replies.unknown_item("andrex toilet paper"),
+        )
+
+    def test_help_mentions_it(self):
+        self.assertIn("/price kleenex toilet paper", replies.HELP)
 
 
 class CurrencyCommandTest(CommandTestCase):
@@ -1078,6 +1230,26 @@ class CurrencyCommandTest(CommandTestCase):
                     "Latest:",
                     "• 9 Oct: RM0.36/100 g at Lotus (≈ $0.11/100 g), paid",
                     "Cheapest anywhere, in SGD: RM0.36/100 g at Lotus, 9 Oct (≈ $0.11/100 g)",
+                ]
+            ),
+        )
+
+    def test_price_for_an_amount_in_each_currency(self):
+        self.record("+ rice 5kg $12 @ntuc", update_id=1, at="2026-10-05T04:00:00Z")
+        self.record("+ rice 5kg RM18 @lotus", update_id=2)
+        self.assertEqual(
+            commands.handle("/price rice 10kg", MEI, NOW),
+            "\n".join(
+                [
+                    "Rice, 10 kg, at prices over the last 12 months",
+                    "Best: $24.00 at FairPrice, 5 Oct",
+                    "Latest:",
+                    "• 5 Oct: $24.00 at FairPrice, paid",
+                    "In MYR:",
+                    "Best: RM36.00 at Lotus, 9 Oct (≈ $11.34)",
+                    "Latest:",
+                    "• 9 Oct: RM36.00 at Lotus (≈ $11.34), paid",
+                    "Cheapest anywhere, in SGD: RM36.00 at Lotus, 9 Oct (≈ $11.34)",
                 ]
             ),
         )

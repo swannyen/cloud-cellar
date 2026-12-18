@@ -8,11 +8,13 @@ Phase 4: /price by currency.
 
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from bot import replies
 from common import timeutil
-from common.datatypes import Sender
+from common.datatypes import Quantity, Sender
 from common.limits import MAX_ALIASES, MAX_BRAND_LENGTH, MAX_NAME_LENGTH
+from common.problems import Problem
 from ledger import apply, pricing
 from parsing import matcher, quantity, stores
 from parsing.structured import WORDS
@@ -93,16 +95,81 @@ def _use(call) -> str:
 
 
 def _price(call) -> str:
-    """/price <item>: one item's best, usual and latest prices."""
+    """/price [brand] <item> [amount]: one item's best, usual and latest prices.
+
+    With a known brand at either end of the item's name, only that brand's
+    prices count. With an amount ("500ml", "30 rolls", "3 packs", "2x10"), each
+    price is shown as what that much would cost at it. The amount is read as on
+    an entry line: a number on its own is packs, so it needs the item's pack size.
+    """
     target = " ".join(call.args.split())
     if not target:
         return replies.PRICE_USAGE
-    item = _find_item(target, store.list_items(), close=True)
+    asked = _price_request(target, store.list_items())
+    if asked.name is None:
+        return replies.PRICE_USAGE
+    item = asked.item
     if item is None:
-        return replies.unknown_item(target)
-    book = pricing.PriceBook(store.list_events(item["item_id"]), call.now)
+        return replies.unknown_item(asked.name)
+    amount = None
+    if asked.amount is not None:
+        amount = quantity.resolve_quantity(
+            asked.amount, item["base_unit"], item.get("pack_size")
+        )
+        if isinstance(amount, Problem):
+            return replies.price_amount_problem(item, amount, asked.amount)
+    events = store.list_events(item["item_id"])
+    if asked.brand:
+        wanted = matcher.plain(asked.brand)
+        events = [
+            event for event in events if matcher.plain(event.brand or "") == wanted
+        ]
+    book = pricing.PriceBook(events, call.now)
     by_currency = [(code, book.points(code)) for code in book.currencies()]
-    return replies.price_book(item, by_currency, book.cheapest_anywhere())
+    return replies.price_book(
+        item, by_currency, book.cheapest_anywhere(), amount, asked.brand
+    )
+
+
+class _PriceRequest(NamedTuple):
+    """What follows /price. item is None if nothing fits; name is None if it can't be read."""
+
+    item: dict | None
+    brand: str | None = None
+    amount: Quantity | None = None
+    name: str | None = None
+
+
+def _price_request(target, items) -> _PriceRequest:
+    """The item, brand and amount asked about.
+
+    An item named exactly as written wins, numbers and all ("100 plus"). Else
+    the amount is taken off, and the rest is the item and maybe its brand.
+    A price, two amounts, or an amount with no item can't be read.
+    """
+    name, amount = target, None
+    if _find_item(target, items) is None and any(
+        character.isdigit() for character in target
+    ):
+        parts = quantity.read_parts(target, store.list_units())
+        if parts is None or parts.prices or not parts.words:
+            return _PriceRequest(None)
+        if parts.quantities:
+            name, amount = " ".join(parts.words), parts.quantities[0]
+    item, brand = _item_and_brand(name, items)
+    return _PriceRequest(item, brand, amount, name)
+
+
+def _item_and_brand(name, items):
+    """(item or None, brand or None): what a name means, with a known brand at either end of it."""
+    item = _find_item(name, items)
+    if item is None:
+        known = matcher.known_brands(items, store.list_brands())
+        brand, rest = matcher.split_brand(name, known)
+        found = _find_item(rest, items, close=True) if brand else None
+        if found is not None:
+            return found, brand
+    return item or _find_item(name, items, close=True), None
 
 
 def _list_brands(_call=None) -> str:
