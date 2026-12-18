@@ -1967,6 +1967,73 @@ class DescriptionApplyTest(ApplyTestCase):
         self.assertIsNone(self.events("body-wash")[1].description)
 
 
+class PackagingApplyTest(ApplyTestCase):
+    """Packaging words ("refill pack") on an item are how it is packed: they go to the description."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_item("body-wash", "Body wash", "ml", brands=["lux", "shokubutsu"])
+
+    def test_packaging_at_the_end_matches_the_item_without_ai(self):
+        for update_id, (text, packaging) in enumerate(
+            (
+                ("? lux body wash refill 800ml $4 @swanson", "refill"),
+                ("? shokubutsu body wash refill pack 600ml $3.50", "refill pack"),
+                ("+ body wash refill pouch 500ml", "refill pouch"),
+            ),
+            1,
+        ):
+            with self.subTest(text=text):
+                _, counts, rows = self.send(
+                    text, update_id=update_id, brands=["lux", "shokubutsu"]
+                )
+                self.assertEqual(rows, [])
+                self.assertNotIn("ai_match_calls", counts)
+                self.assertEqual(self.events("body-wash")[-1].description, packaging)
+        self.match_item.assert_not_called()
+        self.assertEqual(self.events("body-wash")[0].brand, "lux")
+
+    def test_packaging_in_front(self):
+        self.send("+ refill body wash 500ml")
+        (event,) = self.events("body-wash")
+        self.assertEqual(event.description, "refill")
+
+    def test_a_description_in_brackets_is_kept_too(self):
+        self.send("? body wash refill 600ml $3.50 (cucumber)")
+        (event,) = self.events("body-wash")
+        self.assertEqual(event.description, "cucumber refill")
+
+    def test_a_known_name_with_a_packaging_word_stays_whole(self):
+        self.add_item("baby-bottle", "Baby bottle", "piece")
+        self.send("+ baby bottle 2pcs")
+        (event,) = self.events("baby-bottle")
+        self.assertIsNone(event.description)
+
+    def test_a_new_item_is_named_without_the_packaging(self):
+        self.ai_says(None, "Laundry detergent", "ml")
+        self.send("+ laundry detergent refill 1.5L $9")
+        self.assertEqual(self.match_item.call_args.args[0], "laundry detergent")
+        (event,) = self.events("laundry-detergent")
+        self.assertEqual(event.description, "refill")
+
+    def test_only_packaging_is_left_alone(self):
+        self.ai_says(None, "")
+        lines = self.lines("? refill pack 600ml $3.50")
+        self.assertEqual(self.match_item.call_args.args[0], "refill pack")
+        self.assertEqual(len(lines), 1)
+
+    def test_the_reply_shows_it(self):
+        lines = self.lines(
+            "? shokubutsu body wash refill pack 600ml $3.50 @swanson",
+            brands=["shokubutsu"],
+        )
+        self.assertEqual(
+            lines[0],
+            "Body wash: $3.50 for 600 ml = $0.58/100 ml at Swanson: shokubutsu refill pack. "
+            "Price noted. First price recorded.",
+        )
+
+
 class FoundApplyTest(ApplyTestCase):
     """Something found at home is added with /add, on any day, without counting everything again."""
 

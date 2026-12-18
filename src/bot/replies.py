@@ -36,6 +36,11 @@ How much:
 2x10rolls — 2 packs of 10, and I remember the pack size
 2, 2pkt, 2 boxes — packs, once I know the pack size. If I don't, I ask instead of guessing.
 
+Brand and type:
+Start with a brand I know (teach one with /brand dove), and put the type in brackets:
+? dove body wash (cucumber) 1L $3.50 @swanson
+Refill, refill pack, pouch or bottle next to the item is noted the same way: + body wash refill pack 600ml
+
 Price and store:
 $12.90 or a plain 12.90 is the total paid, in SGD.
 Other currencies: RM12.90, US$12.90, ¥12.90 or 12.90 yuan.
@@ -110,7 +115,7 @@ NO_PRICE_HINT = (
     "No price on that, so it isn't recorded. Add the price, like /bought rice 5kg $12 "
     "— or use /add if there isn't one."
 )
-TOO_OLD_TO_CHANGE = "Too old to change — use /alias or /undo"
+TOO_OLD_TO_CHANGE = "Already done, or too old to change — use /alias or /undo"
 ENTRY_WAS_UNDONE = "That entry was undone, so there is nothing to change."
 BUTTON_FAILED = "Sorry, that didn't work — please try again"
 ERROR_REPLY = "Sorry, I couldn't process that — please try again"
@@ -250,7 +255,7 @@ def summary(item, event) -> str:
     if action == Action.PRICE_CHECK:
         text = price + (f" for {amount}" if amount else "")
         per_unit = f" = {per_unit}" if per_unit else ""
-        return text + per_unit + store + dated + ". Price noted"
+        return text + per_unit + store + dated + _described(event) + ". Price noted"
     if action == Action.STOCK_COUNT:
         if event.adds:
             text = f"added {amount} to the stock" if amount else "added to the stock"

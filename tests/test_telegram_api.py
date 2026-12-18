@@ -119,23 +119,36 @@ class TelegramApiTest(unittest.TestCase):
         telegram_api.edit_buttons(CHAT, 77, [])
         self.assertEqual(self.sent()[1]["reply_markup"], {"inline_keyboard": []})
 
-    def test_errors_never_leak_the_token(self):
+    def http_error(self, description):
         body = io.BytesIO(
-            json.dumps(
-                {"ok": False, "description": "Bad Request: message is not modified"}
-            ).encode()
+            json.dumps({"ok": False, "description": description}).encode()
         )
-        self.result = urllib.error.HTTPError(
+        return urllib.error.HTTPError(
             f"https://api.telegram.org/bot{TOKEN}/x", 400, "Bad Request", {}, body
         )
+
+    def test_errors_never_leak_the_token(self):
+        self.result = self.http_error("Bad Request: message to edit not found")
         with self.assertRaises(telegram_api.TelegramError) as caught:
             telegram_api.edit_buttons(CHAT, 77, [])
         self.assertEqual(
             str(caught.exception),
-            "editMessageReplyMarkup: HTTP 400 Bad Request: message is not modified",
+            "editMessageReplyMarkup: HTTP 400 Bad Request: message to edit not found",
         )
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
+
+    def test_buttons_already_as_asked_are_not_an_error(self):
+        # A second tap on a row, before the first tap's edit reached the person's screen.
+        self.result = self.http_error(
+            "Bad Request: message is not modified: specified new message content and "
+            "reply markup are exactly the same as a current content and reply markup of the message"
+        )
+        self.assertIsNone(telegram_api.edit_buttons(CHAT, 77, []))
+        # Any other failed call still raises.
+        self.result = self.http_error("Bad Request: message is not modified")
+        with self.assertRaises(telegram_api.TelegramError):
+            telegram_api.answer_callback_query("cb1", "x")
 
 
 if __name__ == "__main__":

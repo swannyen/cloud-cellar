@@ -12,6 +12,32 @@ WORD_THRESHOLD = 0.75
 # Leading words that say nothing about the product ("finished the dish soap").
 FILLER_WORDS = ("the", "a", "an", "some", "my", "our")
 
+# How a product is packed, not what it is: "body wash refill pack" is body wash. Taken off
+# either end of a phrase that isn't itself a known name, and kept as the entry's description.
+# Not "bag" or "box": those are often part of what the product is ("trash bags", "tissue box").
+PACKAGING = (
+    "refill",
+    "refills",
+    "refill pack",
+    "refill packs",
+    "refill pouch",
+    "refill pouches",
+    "pouch",
+    "pouches",
+    "bottle",
+    "bottles",
+    "pump",
+    "pump bottle",
+    "sachet",
+    "sachets",
+    "tub",
+    "tubs",
+    "twin pack",
+    "value pack",
+    "family pack",
+    "jumbo pack",
+)
+
 _ES_PLURALS = ("sses", "xes", "zes", "ches", "shes", "oes")
 _NOT_PLURALS = ("ss", "us", "is")
 
@@ -76,6 +102,34 @@ def split_brand(phrase, brands):
             rest = rest[:-1] if rest[-1] in ("from", "by") and len(rest) > 1 else rest
             return brand, " ".join(rest)
     return None, phrase
+
+
+def split_packaging(phrase):
+    """Return (the rest, the packaging words) for packaging words at either end of a phrase, else (phrase, None).
+
+    "body wash refill pack" -> ("body wash", "refill pack"); "refill body wash" ->
+    ("body wash", "refill"). A phrase that is only packaging is left whole.
+    """
+    words = plain(phrase).split()
+    found = []
+    by_length = sorted((term.split() for term in PACKAGING), key=len, reverse=True)
+    for at_end in (True, False):
+        for term in by_length:
+            size = len(term)
+            if len(words) <= size:
+                continue
+            if at_end and words[-size:] == term:
+                found.append(" ".join(term))
+                words = words[:-size]
+                break
+            if not at_end and words[:size] == term:
+                found.insert(0, " ".join(term))
+                words = words[size:]
+                break
+    rest = " ".join(words)
+    if not found or rest in PACKAGING or rest in ("pack", "packs"):
+        return phrase, None
+    return rest, " ".join(found)
 
 
 def plain(text) -> str:

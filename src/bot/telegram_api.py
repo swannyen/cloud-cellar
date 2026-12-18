@@ -10,6 +10,8 @@ API_BASE = "https://api.telegram.org"
 TIMEOUT_SECONDS = 10
 MAX_MESSAGE_LENGTH = 4096  # Telegram's limit for one message
 MAX_TOAST_LENGTH = 200  # and for the note shown after a button tap
+# Telegram's answer to an edit that changes nothing.
+NOT_MODIFIED = "message is not modified"
 
 
 class TelegramError(Exception):
@@ -46,13 +48,23 @@ def answer_callback_query(callback_id: str, text: str = ""):
 
 
 def edit_buttons(chat_id: int, message_id: int, rows: list):
-    """Replace a message's buttons. rows is Telegram's own inline_keyboard list; empty removes them."""
+    """Replace a message's buttons. rows is Telegram's own inline_keyboard list; empty removes them.
+
+    Buttons that are already as asked are not an error: a second tap on a row,
+    before the first tap took the row away on the person's screen, asks for the
+    same change again. Returns None then.
+    """
     payload = {
         "chat_id": chat_id,
         "message_id": message_id,
         "reply_markup": {"inline_keyboard": rows},
     }
-    return _call("editMessageReplyMarkup", payload)
+    try:
+        return _call("editMessageReplyMarkup", payload)
+    except TelegramError as err:
+        if NOT_MODIFIED in str(err):
+            return None
+        raise
 
 
 def keyboard(buttons: list) -> dict:

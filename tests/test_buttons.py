@@ -126,7 +126,8 @@ class MatchConfirmationTest(ButtonTestCase):
             [[("Same item", "m:same:999:0"), ("New item: X", "m:new:999:0")]],
         )
         self.assertEqual(
-            self.toast(), ("cb1", "Too old to change — use /alias or /undo")
+            self.toast(),
+            ("cb1", "Already done, or too old to change — use /alias or /undo"),
         )
         self.edit.assert_called_once_with(CHAT, MESSAGE_ID, [])
 

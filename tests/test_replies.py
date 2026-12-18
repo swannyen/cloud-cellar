@@ -448,7 +448,8 @@ class FixedTextTest(unittest.TestCase):
             "Made a new item: Hand masks",
         )
         self.assertEqual(
-            replies.TOO_OLD_TO_CHANGE, "Too old to change — use /alias or /undo"
+            replies.TOO_OLD_TO_CHANGE,
+            "Already done, or too old to change — use /alias or /undo",
         )
 
     def test_stats(self):

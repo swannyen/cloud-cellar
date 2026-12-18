@@ -255,5 +255,35 @@ class BrandAtTheEndTest(unittest.TestCase):
         )
 
 
+class PackagingTest(unittest.TestCase):
+    def test_packaging_at_either_end_is_taken_off(self):
+        for phrase, expected in (
+            ("body wash refill pack", ("body wash", "refill pack")),
+            ("body wash refill", ("body wash", "refill")),
+            ("refill body wash", ("body wash", "refill")),
+            ("Body Wash Refill-Pack", ("body wash", "refill pack")),
+            ("refill body wash pouch", ("body wash", "refill pouch")),
+            ("ice cream tub", ("ice cream", "tub")),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(matcher.split_packaging(phrase), expected)
+
+    def test_a_phrase_without_packaging_or_only_packaging_is_left_whole(self):
+        for phrase in (
+            "body wash",
+            "refill pack",
+            "refill packs",
+            "pump bottle",
+            "bottle",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(matcher.split_packaging(phrase), (phrase, None))
+
+    def test_bags_and_boxes_are_part_of_what_a_product_is(self):
+        for phrase in ("trash bags", "tissue box"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(matcher.split_packaging(phrase), (phrase, None))
+
+
 if __name__ == "__main__":
     unittest.main()

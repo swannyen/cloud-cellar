@@ -355,9 +355,11 @@ def _resolve_named(entry, message):
 
 
 def _without_brand(entry, message):
-    """Match the entry's phrase, moving a known brand from its front to entry.brand.
+    """Match the entry's phrase, moving a known brand from its front to entry.brand,
+    and packaging words ("refill pack") from either end to its description.
 
-    Returns (match or None, the phrase that was matched).
+    A phrase that is a known name as it stands is left whole. Returns (match or
+    None, the phrase that was matched).
     """
     found, phrase, brand = matcher.match_phrase(
         entry.phrase, message.items, message.brands
@@ -365,7 +367,14 @@ def _without_brand(entry, message):
     if brand:
         entry.phrase = phrase
         entry.brand = entry.brand or brand
-    return found, phrase
+    if found and found[1] == "exact":
+        return found, phrase
+    rest, packaging = matcher.split_packaging(phrase)
+    if packaging is None:
+        return found, phrase
+    entry.phrase = rest
+    entry.description = " ".join(filter(None, [entry.description, packaging]))
+    return matcher.match(rest, message.items), rest
 
 
 def _amount(entry, item, history) -> Amount | Problem:
@@ -419,8 +428,13 @@ def _event(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         # "I have another 3": added to the count, not a new count.
         adds=True if entry.adds else None,
         expires_on=expires_on,
-        # "pink", "green tea fragrance": what tells this pack from the others, on what is at home.
-        description=entry.description if entry.action in STOCKED_ACTIONS else None,
+        # "pink", "green tea fragrance": what tells this pack from the others, on what is at home;
+        # "refill pack": what was paid or seen, on a price.
+        description=(
+            entry.description
+            if entry.action in STOCKED_ACTIONS or entry.action in PRICED_ACTIONS
+            else None
+        ),
         user_id=message.sender.id,
         user_name=message.sender.name,
         raw_text=entry.raw[:MAX_RAW_TEXT],
